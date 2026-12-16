@@ -2,21 +2,13 @@
 
 use crate::config::{self, alpha_to_pct, pct_to_alpha, Glass, Kind, Layer, Mode, RgbState};
 use crate::rgbwork::{sort_devices, Msg, Worker};
-use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense,
-    Shape, Slider, Stroke, StrokeKind, Ui,
-};
-use prismglas_rgb::Device;
+use crate::ui::{self, card, dim, muted};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Rect, Sense, Stroke, StrokeKind, Ui};
+use prismglas_rgb::{Device, ZoneInfo};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const BG: Color32 = Color32::from_rgb(16, 16, 25);
-const SIDEBAR: Color32 = Color32::from_rgb(22, 22, 35);
-const CARD: Color32 = Color32::from_rgb(28, 28, 43);
-const BORDER: Color32 = Color32::from_rgb(48, 48, 72);
-const ACCENT: Color32 = Color32::from_rgb(124, 92, 255);
-const DIM: Color32 = Color32::from_rgb(150, 150, 178);
-const ERR: Color32 = Color32::from_rgb(255, 120, 120);
 const SWATCHES: [[u8; 3]; 7] =
     [[0, 0, 0], [255, 255, 255], [124, 92, 255], [40, 120, 255], [0, 200, 220], [60, 220, 120], [255, 70, 90]];
 
@@ -105,167 +97,114 @@ pub struct App {
     status: RgbStatus,
     worker: Option<Worker>,
     devices: Vec<Device>,
+    /// Connectors per device index (for the LED-count section).
+    zones: HashMap<u32, Vec<ZoneInfo>>,
     err: Option<String>,
     rgb_err: Option<String>,
+    /// Window has a real backdrop (acrylic / Mica); false = solid dark surface.
+    acrylic: bool,
 }
 
-fn setup(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(12, 12, 19);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
-    let r = CornerRadius::same(8);
-    let w = &mut v.widgets;
-    for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        s.corner_radius = r;
-    }
-    w.inactive.weak_bg_fill = Color32::from_rgb(40, 40, 62);
-    w.inactive.bg_fill = Color32::from_rgb(40, 40, 62);
-    w.hovered.weak_bg_fill = Color32::from_rgb(56, 56, 86);
-    w.hovered.bg_fill = Color32::from_rgb(56, 56, 86);
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 214, 232));
-    ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, v);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = vec2(10.0, 9.0);
-        s.spacing.button_padding = vec2(12.0, 6.0);
-        s.spacing.interact_size.y = 28.0;
-        s.spacing.slider_width = 150.0;
-        for (st, size) in [
-            (egui::TextStyle::Body, 15.0),
-            (egui::TextStyle::Button, 15.0),
-            (egui::TextStyle::Heading, 20.0),
-            (egui::TextStyle::Small, 12.5),
-        ] {
-            if let Some(f) = s.text_styles.get_mut(&st) {
-                f.size = size;
-            }
-        }
-    });
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(14)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            let w = ui.available_width();
-            ui.set_width(w);
-            add(ui)
-        })
-        .inner
-}
-
-fn dim(t: &str) -> RichText {
-    RichText::new(t).color(DIM)
-}
-
-/// Horizontal gradient through `stops` (a mesh: no rounded corners).
-fn gradient(p: &egui::Painter, r: Rect, stops: &[Color32]) {
-    let mut m = egui::Mesh::default();
-    let n = stops.len();
-    for (i, c) in stops.iter().enumerate() {
-        let x = r.left() + r.width() * i as f32 / (n - 1) as f32;
-        m.colored_vertex(pos2(x, r.top()), *c);
-        m.colored_vertex(pos2(x, r.bottom()), *c);
-    }
-    for i in 0..(n as u32 - 1) {
-        let a = 2 * i;
-        m.add_triangle(a, a + 1, a + 2);
-        m.add_triangle(a + 1, a + 2, a + 3);
-    }
-    p.add(Shape::mesh(m));
-}
-
-/// Mini preview: a "wallpaper" with the look of the surface as a bar at the bottom.
-fn preview(ui: &mut Ui, l: &Layer, lang: Lang) {
-    let (rect, _) = ui.allocate_exact_size(vec2(190.0, 38.0), Sense::hover());
+/// Mini preview of the real result: a dark photo-like field with a "window" behind a taskbar strip that is drawn
+/// the way the chosen mode renders (original = solid, clear = see-through, glass = tint over the field).
+fn preview(ui: &mut Ui, l: &Layer) {
+    let (rect, _) = ui.allocate_exact_size(vec2(160.0, 48.0), Sense::hover());
     let p = ui.painter_at(rect);
-    gradient(&p, rect, &[Color32::from_rgb(30, 90, 170), Color32::from_rgb(124, 58, 237), Color32::from_rgb(235, 90, 150)]);
-    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 22.0), rect.max);
+    let field = [rgb([60, 66, 76]), rgb([40, 43, 50]), rgb([24, 26, 31])];
+    p.add(ui::rrect_grad(rect, 12.0, 3, |u, _| if u < 0.5 { field[0].lerp_to_gamma(field[1], u * 2.0) } else { field[1].lerp_to_gamma(field[2], u * 2.0 - 1.0) }));
+    let win = Rect::from_min_max(pos2(rect.left() + 24.0, rect.top() + 8.0), pos2(rect.left() + 104.0, rect.bottom() - 16.0));
+    p.rect_filled(win, 4, ui::w(34));
+    p.rect_stroke(win, 4, Stroke::new(1.0, ui::w(26)), StrokeKind::Inside);
+    let bar = Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 24.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0));
     match l.mode {
         Mode::Default => {
-            p.rect_filled(bar, 0, Color32::from_rgb(30, 30, 40));
-            p.text(bar.center(), Align2::CENTER_CENTER, tr(lang, "Original", "Original"), FontId::proportional(12.0), DIM);
+            p.rect_filled(bar, 4, Color32::from_rgb(24, 24, 28));
         }
-        Mode::Clear => {
-            p.rect_stroke(bar, 0, Stroke::new(1.0, Color32::from_white_alpha(60)), StrokeKind::Inside);
-        }
+        Mode::Clear => {}
         Mode::Acrylic | Mode::Blur => {
             let [r, g, b] = l.rgb;
-            p.rect_filled(bar, 0, Color32::from_rgba_unmultiplied(r, g, b, l.alpha));
-            p.rect_stroke(bar, 0, Stroke::new(1.0, Color32::from_white_alpha(40)), StrokeKind::Inside);
+            p.rect_filled(bar, 4, Color32::from_rgba_unmultiplied(r, g, b, l.alpha));
         }
     }
-    p.rect_stroke(rect, 0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    p.rect_stroke(bar, 4, Stroke::new(1.0, ui::w(30)), StrokeKind::Inside);
+    p.rect_stroke(rect, 12, Stroke::new(1.0, ui::w(30)), StrokeKind::Inside);
 }
 
 /// Swatches + the egui color popup. True if the color changed.
 fn color_row(ui: &mut Ui, c: &mut [u8; 3]) -> bool {
     let mut ch = false;
+    ui.spacing_mut().item_spacing.x = 4.0;
     for s in SWATCHES {
-        let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-        let sel = *c == s;
-        ui.painter().rect_filled(rect, 6, Color32::from_rgb(s[0], s[1], s[2]));
-        let stroke = if sel {
-            Stroke::new(2.0, ACCENT)
-        } else if resp.hovered() {
-            Stroke::new(1.5, Color32::WHITE)
-        } else {
-            Stroke::new(1.0, BORDER)
-        };
-        ui.painter().rect_stroke(rect, 6, stroke, StrokeKind::Outside);
-        if resp.clicked() {
+        if ui::swatch(ui, s, *c == s).clicked() {
             *c = s;
             ch = true;
         }
     }
+    ui.add_space(4.0);
     ch | ui.color_edit_button_srgb(c).changed()
 }
 
-/// Mode buttons + strength slider + color of one surface. True on any change.
-fn layer_controls(ui: &mut Ui, lang: Lang, l: &mut Layer) -> bool {
+/// One glass card: title + preview, mode selector with an optional switch at the row end, strength + color.
+/// `enabled` greys out the card controls; `toggle` draws the switch (runs in a right-to-left row). True on any change.
+fn layer_card(ui: &mut Ui, lang: Lang, title: &str, shown: &Layer, l: &mut Layer, enabled: bool, toggle: impl FnOnce(&mut Ui) -> bool) -> bool {
     let mut ch = false;
-    ui.horizontal(|ui| {
-        for (m, de, en) in [
-            (Mode::Default, "Aus (Original)", "Off (original)"),
-            (Mode::Clear, "Klar (durchsichtig)", "Clear (see-through)"),
-            (Mode::Acrylic, "Glas (Acryl)", "Glass (acrylic)"),
-        ] {
-            let sel = l.mode == m || (m == Mode::Acrylic && l.mode == Mode::Blur);
-            if ui.add(Button::new(tr(lang, de, en)).selected(sel).min_size(vec2(130.0, 30.0))).clicked() && !sel {
-                l.mode = m;
-                ch = true;
-            }
-        }
-    });
-    let glass = matches!(l.mode, Mode::Acrylic | Mode::Blur);
-    ui.add_enabled_ui(glass, |ui| {
+    card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(tr(lang, "Stärke", "Strength"));
-            let mut pct = alpha_to_pct(l.alpha);
-            if ui.add(Slider::new(&mut pct, 0..=100).suffix(" %")).changed() {
-                l.alpha = pct_to_alpha(pct);
-                ch = true;
-            }
-            ui.add_space(8.0);
-            ui.label(tr(lang, "Farbe", "Color"));
-            ch |= color_row(ui, &mut l.rgb);
+            ui.heading(title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| preview(ui, shown));
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut m = if l.mode == Mode::Blur { Mode::Acrylic } else { l.mode };
+                let items = [
+                    (Mode::Default, tr(lang, "Aus (Original)", "Off (original)")),
+                    (Mode::Clear, tr(lang, "Klar (durchsichtig)", "Clear (see-through)")),
+                    (Mode::Acrylic, tr(lang, "Glas (Acryl)", "Glass (acrylic)")),
+                ];
+                if ui::segmented(ui, &mut m, &items, false) {
+                    l.mode = m;
+                    ch = true;
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ch |= toggle(ui));
+        });
+        let glass = enabled && matches!(l.mode, Mode::Acrylic | Mode::Blur);
+        ui.add_enabled_ui(glass, |ui| {
+            ui.horizontal(|ui| {
+                row_label(ui, tr(lang, "Stärke", "Strength"));
+                let mut pct = alpha_to_pct(l.alpha);
+                if ui::slider(ui, &mut pct, SLIDER_W).changed() {
+                    l.alpha = pct_to_alpha(pct);
+                    ch = true;
+                }
+                ui.add_space(16.0);
+                ui.label(tr(lang, "Farbe", "Color"));
+                ch |= color_row(ui, &mut l.rgb);
+            });
         });
     });
     ch
+}
+
+const SLIDER_W: f32 = 240.0;
+/// Label column width, so sliders and swatches line up in every card.
+const LABEL_W: f32 = 112.0;
+
+/// Label with a fixed column width.
+fn row_label(ui: &mut Ui, t: &str) {
+    let w = ui.label(t).rect.width();
+    ui.add_space((LABEL_W - w - ui.spacing().item_spacing.x).max(0.0));
 }
 
 fn kind_label(lang: Lang, k: &str) -> String {
     match k.to_ascii_lowercase().as_str() {
         "motherboard" => tr(lang, "Mainboard", "Motherboard").into(),
         "keyboard" => tr(lang, "Tastatur", "Keyboard").into(),
+        "headset" => "Headset".into(),
         "mouse" => tr(lang, "Maus", "Mouse").into(),
         "other" | "" => tr(lang, "Sonstiges", "Other").into(),
         _ => k.to_string(),
@@ -279,7 +218,8 @@ fn open_folder(p: &std::path::Path) {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Paths, tab: Tab, lang: Option<Lang>, demo: bool) -> App {
-        setup(&cc.egui_ctx);
+        ui::setup(&cc.egui_ctx);
+        let acrylic = ui::enable_backdrop(cc);
         let lang = lang.unwrap_or_else(|| match std::fs::read_to_string(&paths.lang) {
             Ok(t) if t.lines().any(|l| l.trim().eq_ignore_ascii_case("lang=en")) => Lang::En,
             _ => Lang::De,
@@ -296,8 +236,10 @@ impl App {
             status: RgbStatus::Idle,
             worker: None,
             devices: Vec::new(),
+            zones: HashMap::new(),
             err: None,
             rgb_err: None,
+            acrylic,
         }
     }
 
@@ -308,13 +250,15 @@ impl App {
     fn flush_rgb(&mut self) {
         self.err = config::save_rgb(&self.paths.rgb, &self.rgb).err().map(|e| format!("{}: {e}", self.paths.rgb.display()));
         if let Some(w) = &self.worker {
-            w.apply(self.rgb.device_index, self.rgb.effect(), self.rgb.brightness);
+            w.apply(self.rgb.device_index, self.rgb.clone());
         }
     }
 
     fn start_rgb(&mut self, ctx: &egui::Context) {
         if self.demo {
             let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![] };
+            let z = |i, n: &str, min, max| ZoneInfo { index: i, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
+            self.zones.insert(1, vec![z(0, "D_LED1", 0, 1024), z(1, "D_LED2", 0, 1024), z(2, "LED_C1", 1, 1)]);
             self.set_devices(vec![d(0, "Demo Keyboard", "Keyboard"), d(1, "B760 GAMING X DDR4", "Motherboard"), d(2, "Demo Mouse", "Mouse")]);
         } else if !self.paths.openrgb.join("OpenRGB.exe").is_file() {
             self.status = RgbStatus::Failed(None);
@@ -346,6 +290,7 @@ impl App {
         for m in msgs {
             match m {
                 Msg::Ready(d) => self.set_devices(d),
+                Msg::Zones(z) => self.zones = z.into_iter().collect(),
                 Msg::Failed(e) => {
                     self.worker = None;
                     self.status = RgbStatus::Failed(Some(e));
@@ -355,80 +300,53 @@ impl App {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Prismglas").size(24.0).strong().color(ACCENT));
-        ui.add_space(14.0);
+    /// Title left, floating pill tab bar centered, language switch right.
+    fn top_bar(&mut self, ui: &mut Ui) {
         let l = self.lang;
-        for (tab, de, en) in [
-            (Tab::Glas, "Glas", "Glass"),
-            (Tab::Akku, "Akku", "Battery"),
-            (Tab::Licht, "Beleuchtung", "Lighting"),
-            (Tab::Ueber, "Über", "About"),
-        ] {
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-            let sel = self.tab == tab;
-            let p = ui.painter();
-            if sel {
-                p.rect_filled(rect, 10, ACCENT);
-            } else if resp.hovered() {
-                p.rect_filled(rect, 10, Color32::from_rgb(38, 38, 58));
+        let tabs = [
+            (Tab::Glas, tr(l, "Glas", "Glass")),
+            (Tab::Akku, tr(l, "Akku", "Battery")),
+            (Tab::Licht, tr(l, "Beleuchtung", "Lighting")),
+            (Tab::Ueber, tr(l, "Über", "About")),
+        ];
+        let langs = [(Lang::De, "DE"), (Lang::En, "EN")];
+        let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
+        ui.allocate_rect(row, Sense::hover());
+        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
+        let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_center_size(row.center(), vec2(tw, 40.0))), |ui| {
+            ui::segmented(ui, &mut self.tab, &tabs, true);
+        });
+        let lw = ui::seg_width(ui, langs.iter().map(|t| t.1), false);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - lw, row.center().y - 16.0), vec2(lw, 32.0))), |ui| {
+            if ui::segmented(ui, &mut self.lang, &langs, false) {
+                let t = if self.lang == Lang::En { "lang=en\n" } else { "lang=de\n" };
+                let _ = config::write_atomic(&self.paths.lang, t);
             }
-            let col = if sel { Color32::WHITE } else { Color32::from_rgb(200, 200, 220) };
-            icon(p, tab, pos2(rect.left() + 22.0, rect.center().y), col);
-            p.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, tr(l, de, en), FontId::proportional(16.0), col);
-            if resp.clicked() {
-                self.tab = tab;
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                for (lg, name) in [(Lang::De, "DE"), (Lang::En, "EN")] {
-                    if ui.add(Button::new(name).selected(self.lang == lg).min_size(vec2(44.0, 28.0))).clicked() && self.lang != lg {
-                        self.lang = lg;
-                        let t = if lg == Lang::En { "lang=en\n" } else { "lang=de\n" };
-                        let _ = config::write_atomic(&self.paths.lang, t);
-                    }
-                }
-            });
         });
     }
 
     fn tab_glas(&mut self, ui: &mut Ui) {
         let l = self.lang;
         let g = &mut self.glass;
-        let mut ch = false;
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(l, "Taskleiste", "Taskbar"));
-                ch |= ui.checkbox(&mut g.line, tr(l, "Trennlinie oben anzeigen", "Show the line on top")).changed();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| preview(ui, &g.taskbar, l));
-            });
-            ch |= layer_controls(ui, l, &mut g.taskbar);
+        let mut ch = layer_card(ui, l, tr(l, "Taskleiste", "Taskbar"), &g.taskbar.clone(), &mut g.taskbar, true, |ui| {
+            ui::toggle_end(ui, tr(l, "Trennlinie oben anzeigen", "Show the line on top"), &mut g.line)
         });
-        ui.add_space(2.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(l, "Startmenü", "Start menu"));
-                ch |= ui.checkbox(&mut g.start_on, tr(l, "Startmenü und Suche überhaupt verändern", "Change Start menu and search at all")).changed();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| preview(ui, &g.start, l));
-            });
-            ui.add_enabled_ui(g.start_on, |ui| ch |= layer_controls(ui, l, &mut g.start));
+        ui.add_space(4.0);
+        ch |= layer_card(ui, l, tr(l, "Startmenü", "Start menu"), &g.start.clone(), &mut g.start, g.start_on, |ui| {
+            ui::toggle_end(ui, tr(l, "Startmenü und Suche überhaupt verändern", "Change Start menu and search at all"), &mut g.start_on)
         });
-        ui.add_space(2.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(l, "Suche", "Search"));
-                let on = g.start_on;
-                if ui.add_enabled(on, egui::Checkbox::new(&mut g.search_follows, tr(l, "Suche folgt Startmenü", "Search follows Start menu"))).changed() {
-                    g.search = g.start; // unticking starts from the Start menu look
-                    ch = true;
-                }
-                let shown = if g.search_follows { g.start } else { g.search };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| preview(ui, &shown, l));
-            });
-            ui.add_enabled_ui(g.start_on && !g.search_follows, |ui| ch |= layer_controls(ui, l, &mut g.search));
+        ui.add_space(4.0);
+        let shown = if g.search_follows { g.start } else { g.search };
+        let (on, enabled) = (g.start_on, g.start_on && !g.search_follows);
+        let mut flipped = false;
+        ch |= layer_card(ui, l, tr(l, "Suche", "Search"), &shown, &mut g.search, enabled, |ui| {
+            flipped = ui.add_enabled_ui(on, |ui| ui::toggle_end(ui, tr(l, "Suche folgt Startmenü", "Search follows Start menu"), &mut g.search_follows)).inner;
+            flipped
         });
+        if flipped {
+            g.search = g.start; // unticking starts from the Start menu look
+        }
         if ch {
             self.glass_d.poke();
         }
@@ -439,7 +357,7 @@ impl App {
         let mut ch = false;
         card(ui, |ui| {
             ui.heading(tr(l, "Akkustand in der Taskleiste", "Battery level in the taskbar"));
-            ch = ui.checkbox(&mut self.glass.battery, tr(l, "Akku-Text in der Taskleiste anzeigen", "Show battery text in the taskbar")).changed();
+            ch = ui::toggle_row(ui, tr(l, "Akku-Text in der Taskleiste anzeigen", "Show battery text in the taskbar"), &mut self.glass.battery);
             ui.label(dim(tr(
                 l,
                 "Zeigt den Akkustand von Headset und Maus als kleinen Text neben dem Tray. Die Werte liefert WirelessBattery (Datei battery.txt neben der Config).",
@@ -453,7 +371,13 @@ impl App {
                 Ok(t) if t.lines().any(|x| x.contains('=')) => {
                     for line in t.lines().filter_map(|x| x.split_once('=')) {
                         let (pct, name) = line.1.split_once(",name=").unwrap_or((line.1, ""));
-                        ui.label(format!("{}: {} %   {}", line.0.trim(), pct.trim(), name.trim()));
+                        ui.horizontal(|ui| {
+                            row_label(ui, &kind_label(l, line.0.trim()));
+                            let (rect, _) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::hover());
+                            ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &format!("{} %", pct.trim()), 14.0, ui::TEXT);
+                            ui.add_space(8.0);
+                            ui.label(dim(name.trim()));
+                        });
                     }
                 }
                 _ => {
@@ -473,7 +397,7 @@ impl App {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(tr(l, "Suche Geräte ...", "Looking for devices ..."));
+                        ui.label(tr(l, "Suche Geräte", "Looking for devices"));
                     });
                 });
                 return;
@@ -482,7 +406,7 @@ impl App {
                 let missing = e.is_none();
                 let text = match e {
                     _ if missing => tr(l, "OpenRGB nicht gefunden. Lade es mit scripts\\get-openrgb.ps1 nach:", "OpenRGB not found. Download it with scripts\\get-openrgb.ps1 to:").to_string(),
-                    Some(e) if e.contains("not implemented") => tr(l, "Beleuchtung noch nicht bereit.", "Lighting is not ready yet.").to_string(),
+                    Some(e) if e.contains("not implemented") => tr(l, "Beleuchtung noch nicht bereit", "Lighting is not ready yet").to_string(),
                     Some(e) => format!("{} {e}", tr(l, "Beleuchtung nicht verfügbar:", "Lighting unavailable:")),
                     None => String::new(),
                 };
@@ -493,7 +417,7 @@ impl App {
                     if missing {
                         ui.label(dim(&self.paths.openrgb.display().to_string()));
                     }
-                    retry = ui.button(tr(l, "Erneut versuchen", "Try again")).clicked();
+                    retry = ui::pill_button(ui, tr(l, "Erneut versuchen", "Try again"), true, 0.0).clicked();
                 });
                 if retry {
                     self.status = RgbStatus::Idle;
@@ -505,17 +429,31 @@ impl App {
         let mut ch = false;
         let mut pick = None;
         card(ui, |ui| {
-            ui.heading(tr(l, "Geräte", "Devices"));
+            ui.horizontal(|ui| {
+                ui.heading(tr(l, "Geräte", "Devices"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(muted(tr(l, "OpenRGB verbunden", "OpenRGB connected")));
+                    ui::status_dot(ui, ui::OK);
+                });
+            });
             if self.devices.is_empty() {
-                ui.label(dim(tr(l, "Keine Geräte gefunden.", "No devices found.")));
+                ui.label(dim(tr(l, "Keine Geräte gefunden", "No devices found")));
             }
-            egui::ScrollArea::vertical().max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.add_space(2.0);
                 for d in &self.devices {
                     let sel = d.index == self.rgb.device_index;
-                    if ui.selectable_label(sel, format!("{}   ({})", d.name, kind_label(l, &d.kind))).clicked() && !sel {
+                    let size = vec2(ui.available_width() - 4.0, 40.0);
+                    let r = ui::tile(ui, size, 8.0, sel, |p, r| {
+                        p.text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, &d.name, FontId::proportional(14.0), ui::TEXT);
+                        p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, kind_label(l, &d.kind), FontId::proportional(14.0), ui::TEXT2);
+                    });
+                    if r.clicked() && !sel {
                         pick = Some(d.index);
                     }
                 }
+                ui.add_space(2.0);
             });
         });
         if let Some(i) = pick {
@@ -526,7 +464,7 @@ impl App {
         let s = &mut self.rgb;
         card(ui, |ui| {
             ui.heading(tr(l, "Effekt", "Effect"));
-            let gap = 10.0;
+            let gap = 8.0;
             let w = ((ui.available_width() - 4.0 * gap) / 5.0).floor();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -538,7 +476,7 @@ impl App {
                         Kind::Cycle => ("Farbwechsel", "Color cycle"),
                         Kind::Rainbow => ("Regenbogen", "Rainbow"),
                     };
-                    if effect_tile(ui, vec2(w, 92.0), k, s.color, tr(l, de, en), s.kind == k).clicked() && s.kind != k {
+                    if effect_tile(ui, vec2(w, 88.0), k, s.color, tr(l, de, en), s.kind == k).clicked() && s.kind != k {
                         s.kind = k;
                         ch = true;
                     }
@@ -549,24 +487,53 @@ impl App {
         card(ui, |ui| {
             ui.add_enabled_ui(s.kind.uses_color(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(tr(l, "Farbe", "Color"));
+                    row_label(ui, tr(l, "Farbe", "Color"));
                     ch |= color_row(ui, &mut s.color);
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(tr(l, "Helligkeit", "Brightness"));
-                ch |= ui.add(Slider::new(&mut s.brightness, 0..=100).suffix(" %")).changed();
+                row_label(ui, tr(l, "Helligkeit", "Brightness"));
+                ch |= ui::slider(ui, &mut s.brightness, SLIDER_W).changed();
             });
             ui.add_enabled_ui(s.kind.uses_speed(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(tr(l, "Geschwindigkeit", "Speed"));
-                    ch |= ui.add(Slider::new(&mut s.speed, 0..=100).suffix(" %")).changed();
+                    row_label(ui, tr(l, "Geschwindigkeit", "Speed"));
+                    ch |= ui::slider(ui, &mut s.speed, SLIDER_W).changed();
                 });
             });
             if let Some(e) = &self.rgb_err {
-                ui.colored_label(ERR, e);
+                ui.colored_label(ui::ERR, e);
             }
         });
+        let zones: Vec<ZoneInfo> = self.zones.get(&self.rgb.device_index).map(|z| z.iter().filter(|z| z.resizable()).cloned().collect()).unwrap_or_default();
+        if !zones.is_empty() {
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                ui.heading(tr(l, "Angeschlossene LEDs", "Connected LEDs"));
+                ui.label(dim(tr(l, "Adressierbare Anschlüsse (D_LED) leuchten erst, wenn die Anzahl der LEDs bekannt ist", "Addressable headers (D_LED) only light up once the LED count is known")));
+                for z in &zones {
+                    let mut n = self.rgb.leds_of(&z.name);
+                    let before = n;
+                    let mut items = vec![
+                        (24, tr(l, "3 Lüfter (je 8) = 24", "3 fans (8 each) = 24")),
+                        (30, tr(l, "LED-Streifen = 30", "LED strip = 30")),
+                        (0, tr(l, "Nichts angeschlossen = 0", "Nothing connected = 0")),
+                    ];
+                    if !items.iter().any(|p| p.0 == n) {
+                        items.push((n, tr(l, "Eigene Zahl", "Custom number")));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(&z.name);
+                        ui.add(egui::DragValue::new(&mut n).range(z.leds_min..=z.leds_max).suffix(tr(l, " LEDs", " LEDs")));
+                    });
+                    ui::segmented(ui, &mut n, &items, false);
+                    if n != before {
+                        self.rgb.set_leds(&z.name, n.clamp(z.leds_min, z.leds_max));
+                        ch = true;
+                    }
+                }
+            });
+        }
         if ch {
             self.rgb_d.poke();
         }
@@ -575,14 +542,15 @@ impl App {
     fn tab_ueber(&mut self, ui: &mut Ui) {
         let l = self.lang;
         card(ui, |ui| {
-            ui.label(RichText::new("Prismglas").size(30.0).strong().color(ACCENT));
-            ui.label(dim(&format!("{} {}", tr(l, "Version", "Version"), env!("CARGO_PKG_VERSION"))));
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.heading("Prismglas");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&format!("{} {}", tr(l, "Version", "Version"), env!("CARGO_PKG_VERSION")))));
+            });
             for t in [
-                tr(l, "Glas: macht Taskleiste, Startmenü und Suche durchsichtig oder milchig.", "Glass: makes the taskbar, Start menu and search see-through or frosted."),
-                tr(l, "Änderungen gelten sofort. Der Starter (glasleiste) muss im Tray laufen.", "Changes apply at once. The starter (glasleiste) must run in the tray."),
-                tr(l, "Beleuchtung: steuert RGB über OpenRGB, ohne dessen Fenster.", "Lighting: controls RGB through OpenRGB, without its window."),
-                tr(l, "Fenster schließen beendet dieses Programm; die Glas-Wirkung bleibt.", "Closing the window ends this program; the glass look stays."),
+                tr(l, "Glas: macht Taskleiste, Startmenü und Suche durchsichtig oder milchig", "Glass: makes the taskbar, Start menu and search see-through or frosted"),
+                tr(l, "Änderungen gelten sofort, der Starter (glasleiste) muss im Tray laufen", "Changes apply at once, the starter (glasleiste) must run in the tray"),
+                tr(l, "Beleuchtung: steuert RGB über OpenRGB, ohne dessen Fenster", "Lighting: controls RGB through OpenRGB, without its window"),
+                tr(l, "Fenster schließen beendet dieses Programm, die Glas-Wirkung bleibt", "Closing the window ends this program, the glass look stays"),
             ] {
                 ui.label(t);
             }
@@ -598,7 +566,7 @@ impl App {
                 ("Log-Ordner öffnen", "Open log folder", self.paths.logs.clone()),
             ] {
                 ui.horizontal(|ui| {
-                    if ui.button(tr(l, de, en)).clicked() {
+                    if ui::pill_button(ui, tr(l, de, en), false, 240.0).clicked() {
                         open_folder(&dir);
                     }
                     ui.label(dim(&dir.display().to_string()));
@@ -608,58 +576,30 @@ impl App {
     }
 }
 
+/// Effect tile: radius 12, padding 8, so the preview strip gets 4. The strip shows the effect as it looks on the LEDs.
 fn effect_tile(ui: &mut Ui, size: egui::Vec2, k: Kind, color: [u8; 3], label: &str, sel: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 12, if resp.hovered() { Color32::from_rgb(40, 40, 62) } else { Color32::from_rgb(34, 34, 52) });
-    let pv = Rect::from_min_max(rect.min + vec2(8.0, 8.0), pos2(rect.max.x - 8.0, rect.min.y + 50.0));
-    let c = Color32::from_rgb(color[0], color[1], color[2]);
-    let dark = Color32::from_rgb(14, 14, 20);
-    match k {
-        Kind::Off => _ = p.rect_filled(pv, 6, Color32::from_rgb(20, 20, 28)),
-        Kind::Static => _ = p.rect_filled(pv, 6, c),
-        Kind::Breathing => gradient(&p, pv, &[dark, c, dark]),
-        Kind::Cycle => gradient(&p, pv, &[hue(0.0), hue(0.33), hue(0.66), hue(1.0)]),
-        Kind::Rainbow => gradient(&p, pv, &[0.0, 0.17, 0.33, 0.5, 0.67, 0.83, 1.0].map(hue)),
-    }
-    p.text(pos2(rect.center().x, rect.bottom() - 20.0), Align2::CENTER_CENTER, label, FontId::proportional(15.0), Color32::WHITE);
-    let stroke = if sel { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.0, BORDER) };
-    p.rect_stroke(rect, 12, stroke, StrokeKind::Inside);
-    resp
+    ui::tile(ui, size, 12.0, sel, |p, r| {
+        let pv = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.max.x - 8.0, r.min.y + 48.0));
+        let c = rgb(color);
+        let dark = Color32::from_rgb(14, 14, 20);
+        let shape = match k {
+            Kind::Off => ui::rrect_grad(pv, 4.0, 2, |_, _| Color32::from_rgb(20, 20, 28)),
+            Kind::Static => ui::rrect_grad(pv, 4.0, 2, |_, _| c),
+            Kind::Breathing => ui::rrect_grad(pv, 4.0, 3, |u, _| dark.lerp_to_gamma(c, 1.0 - (u * 2.0 - 1.0).abs())),
+            Kind::Cycle => ui::rrect_grad(pv, 4.0, 4, |u, _| hue(u)),
+            Kind::Rainbow => ui::rrect_grad(pv, 4.0, 13, |u, _| hue(u)),
+        };
+        p.add(shape);
+        p.rect_stroke(pv, 4, Stroke::new(1.0, ui::w(40)), StrokeKind::Inside);
+        let col = if sel { ui::TEXT } else { ui::TEXT2 };
+        p.text(pos2(r.center().x, r.bottom() - 20.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), col);
+    })
 }
 
 /// Fully saturated color at hue `h` (0..=1).
 fn hue(h: f32) -> Color32 {
     let ch = |o: f32| ((((h * 6.0 + o) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0) * 255.0) as u8;
     Color32::from_rgb(ch(0.0), ch(4.0), ch(2.0))
-}
-
-/// Small drawn icons (no icon font: emoji glyphs would show as boxes).
-fn icon(p: &egui::Painter, tab: Tab, c: egui::Pos2, col: Color32) {
-    let st = Stroke::new(1.8, col);
-    match tab {
-        Tab::Glas => {
-            p.rect_stroke(Rect::from_center_size(c, vec2(18.0, 13.0)), 3, st, StrokeKind::Middle);
-            p.line_segment([pos2(c.x - 9.0, c.y + 3.0), pos2(c.x + 9.0, c.y + 3.0)], st);
-        }
-        Tab::Akku => {
-            p.rect_stroke(Rect::from_center_size(c - vec2(1.0, 0.0), vec2(17.0, 10.0)), 2, st, StrokeKind::Middle);
-            p.rect_filled(Rect::from_center_size(c + vec2(9.0, 0.0), vec2(2.5, 5.0)), 1, col);
-            p.rect_filled(Rect::from_center_size(c - vec2(3.0, 0.0), vec2(8.0, 5.0)), 1, col);
-        }
-        Tab::Licht => {
-            p.circle_filled(c, 4.5, col);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let d = vec2(a.cos(), a.sin());
-                p.line_segment([c + d * 7.5, c + d * 10.0], st);
-            }
-        }
-        Tab::Ueber => {
-            p.circle_stroke(c, 9.0, st);
-            p.text(c, Align2::CENTER_CENTER, "i", FontId::proportional(13.0), col);
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -675,21 +615,28 @@ impl eframe::App for App {
         if self.tab == Tab::Licht && matches!(self.status, RgbStatus::Idle) {
             self.start_rgb(&ctx);
         }
-        egui::Panel::left("nav")
-            .exact_size(190.0)
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(14))
-            .show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(20)).show(ui, |ui| {
+        let fill = ui::bg(self.acrylic);
+        egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(24, 16))).show(ui, |ui| {
+            self.top_bar(ui);
+            ui.add_space(4.0);
             if let Some(e) = self.err.clone() {
-                ui.colored_label(ERR, format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
+                ui.colored_label(ui::ERR, format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
-                Tab::Glas => self.tab_glas(ui),
-                Tab::Akku => self.tab_akku(ui),
-                Tab::Licht => self.tab_licht(ui),
-                Tab::Ueber => self.tab_ueber(ui),
+            let tab = self.tab;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.push_id(tab as u8, |ui| match tab {
+                    Tab::Glas => self.tab_glas(ui),
+                    Tab::Akku => self.tab_akku(ui),
+                    Tab::Licht => self.tab_licht(ui),
+                    Tab::Ueber => self.tab_ueber(ui),
+                });
             });
         });
+    }
+
+    /// Transparent window: the acrylic behind it must shine through.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 }
 
@@ -705,25 +652,23 @@ impl Drop for App {
     }
 }
 
-/// 64x64 straight-alpha RGBA window icon: bluish rounded glass square (same look as the tray icon).
+/// 64x64 straight-alpha RGBA window icon: flat accent-blue rounded square with a white glass pane outline (no gradient).
 pub fn icon_rgba(n: usize) -> Vec<u8> {
     let nf = n as f32;
     let c = nf / 2.0;
-    let half = c - nf * 0.0625;
-    let radius = nf * 0.28;
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    // Signed distance to a centered rounded square (half size `h`, corner radius `r`); < 0 inside.
+    let sdf = |px: f32, py: f32, h: f32, r: f32| {
+        let (qx, qy) = (px.abs() - (h - r), py.abs() - (h - r));
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
     let mut out = Vec::with_capacity(n * n * 4);
     for y in 0..n {
         for x in 0..n {
             let (px, py) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            let (qx, qy) = (px.abs() - (half - radius), py.abs() - (half - radius));
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-            let cover = (0.5 - d).clamp(0.0, 1.0);
-            let t = y as f32 / nf;
-            let gloss = ((0.45 - t) / 0.45).max(0.0) * 0.30;
-            let rim = ((d + nf * 0.07) / (nf * 0.07)).clamp(0.0, 1.0) * 0.75;
-            let ch = |top: f32, bottom: f32, edge: f32| mix(mix(mix(top, bottom, t), 255.0, gloss), edge, rim) as u8;
-            out.extend([ch(124.0, 50.0, 215.0), ch(92.0, 70.0, 200.0), ch(255.0, 220.0, 255.0), (cover * mix(225.0, 255.0, rim)) as u8]);
+            let cover = (0.5 - sdf(px, py, c - nf * 0.0625, nf * 0.22)).clamp(0.0, 1.0);
+            let pane = (0.5 - (sdf(px, py, nf * 0.27, nf * 0.09).abs() - nf * 0.03)).clamp(0.0, 1.0) * 0.92;
+            let ch = |a: u8| (f32::from(a) + (255.0 - f32::from(a)) * pane) as u8;
+            out.extend([ch(ui::ACCENT.r()), ch(ui::ACCENT.g()), ch(ui::ACCENT.b()), (cover * 255.0) as u8]);
         }
     }
     out
@@ -741,6 +686,13 @@ mod tests {
         assert!(px[(32 * 64 + 32) * 4 + 3] >= 225, "center opaque");
         assert_eq!(hue(0.0), Color32::from_rgb(255, 0, 0));
         assert_eq!(hue(1.0 / 3.0), Color32::from_rgb(0, 255, 0));
+    }
+
+    #[test]
+    fn rrect_grad_mesh_is_valid() {
+        let egui::Shape::Mesh(m) = ui::rrect_grad(Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0)), 12.0, 5, |_, _| Color32::WHITE) else { panic!("mesh") };
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+        assert_eq!(m.vertices.len(), 14 * 5);
     }
 
     #[test]

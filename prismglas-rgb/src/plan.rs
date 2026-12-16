@@ -27,6 +27,26 @@ fn scale(c: Rgb, pct: u8) -> Color {
     [s(c.0), s(c.1), s(c.2)]
 }
 
+/// Readable dump of everything the server told us about a controller.
+pub fn describe(c: &Controller) -> String {
+    let mut o = format!("{} (type {}), active mode {}, {} LEDs\n", c.name, c.kind, c.active_mode, c.leds.len());
+    for (i, z) in c.zones.iter().enumerate() {
+        let first = c.zones[..i].iter().map(|z| z.leds_count as usize).sum::<usize>();
+        o += &format!("zone {i} '{}' type={} min={} max={} count={} (LED {first}..{})\n", z.name, z.kind, z.leds_min, z.leds_max, z.leds_count, first + z.leds_count as usize);
+    }
+    for (i, l) in c.leds.iter().enumerate() {
+        o += &format!("led {i} '{}' value={}\n", l.name, l.value);
+    }
+    for (i, m) in c.modes.iter().enumerate() {
+        o += &format!(
+            "mode {i}{} '{}' value={} flags={:#x} speed={}..{}={} bright={}..{}={} colors={}..{} dir={} color_mode={} {:?}\n",
+            if i as u32 == c.active_mode { "*" } else { "" },
+            m.name, m.value, m.flags, m.speed_min, m.speed_max, m.speed, m.brightness_min, m.brightness_max, m.brightness, m.colors_min, m.colors_max, m.direction, m.color_mode, m.colors
+        );
+    }
+    o
+}
+
 pub fn plan(ctrl: &Controller, effect: Effect, brightness: u8) -> Result<Plan, String> {
     let (names, color, speed): (&[&str], Option<Rgb>, u8) = match effect {
         Effect::Off => (&["Off"], Some(Rgb(0, 0, 0)), 0),

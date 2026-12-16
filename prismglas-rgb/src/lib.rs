@@ -38,6 +38,25 @@ pub struct Device {
     pub native_modes: Vec<String>,
 }
 
+/// One zone (connector/header) of a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneInfo {
+    pub index: u32,
+    pub name: String,
+    /// "single", "linear" or "matrix"
+    pub kind: String,
+    pub leds_min: u32,
+    pub leds_max: u32,
+    pub leds_count: u32,
+}
+
+impl ZoneInfo {
+    /// Zone size can be changed (addressable header).
+    pub fn resizable(&self) -> bool {
+        self.leds_min != self.leds_max
+    }
+}
+
 #[derive(Debug)]
 pub struct RgbError(pub String);
 impl std::fmt::Display for RgbError {
@@ -123,6 +142,21 @@ impl Client {
         }
         self.controller(index)
     }
+}
+
+fn zone_infos(ctrl: &Controller) -> Vec<ZoneInfo> {
+    ctrl.zones
+        .iter()
+        .enumerate()
+        .map(|(i, z)| ZoneInfo {
+            index: i as u32,
+            name: z.name.clone(),
+            kind: ["single", "linear", "matrix"].get(z.kind as usize).copied().unwrap_or("?").into(),
+            leds_min: z.leds_min,
+            leds_max: z.leds_max,
+            leds_count: z.leds_count,
+        })
+        .collect()
 }
 
 fn kind_name(t: u32) -> &'static str {
@@ -215,8 +249,26 @@ impl RgbManager {
 
     /// Apply an effect. `brightness` is 0..=100 (scales the colors).
     pub fn apply(&self, device: u32, effect: Effect, brightness: u8) -> Result<(), RgbError> {
+        self.apply_sized(device, effect, brightness, &[])
+    }
+
+    /// Like `apply`, but first sets the LED count of resizable zones (addressable headers) by zone name.
+    /// Counts are clamped to the zone's limits; unknown or fixed-size zones are skipped. Without a count an
+    /// addressable header has 0 LEDs and nothing lights up on it.
+    pub fn apply_sized(&self, device: u32, effect: Effect, brightness: u8, sizes: &[(String, u32)]) -> Result<(), RgbError> {
         let mut c = Client::connect()?;
-        let ctrl = c.controller_checked(device)?;
+        let mut ctrl = c.controller_checked(device)?;
+        let mut resized = false;
+        for (i, z) in ctrl.zones.iter().enumerate() {
+            let want = sizes.iter().find(|(n, _)| *n == z.name).map(|(_, n)| (*n).clamp(z.leds_min, z.leds_max));
+            if let Some(n) = want.filter(|&n| z.leds_min != z.leds_max && n != z.leds_count) {
+                c.send(device, PKT_RESIZE_ZONE, &resize_zone_payload(i as u32, n))?;
+                resized = true;
+            }
+        }
+        if resized {
+            ctrl = c.controller(device)?; // LED list changed: plan against the new one
+        }
         let p = plan::plan(&ctrl, effect, brightness).map_err(err)?;
         c.send(device, PKT_UPDATE_MODE, &update_mode_payload(p.mode_index, &p.mode, c.proto))?;
         if let Some(leds) = p.leds {
@@ -234,6 +286,30 @@ impl RgbManager {
             "mode={} speed={} brightness={} color_mode={} mode_colors={:?} led_colors={:?}",
             m.name, m.speed, m.brightness, m.color_mode, m.colors, ctrl.colors
         ))
+    }
+
+    /// Zones (connectors) of a device with their LED counts.
+    pub fn zones(&self, device: u32) -> Result<Vec<ZoneInfo>, RgbError> {
+        let ctrl = Client::connect()?.controller_checked(device)?;
+        Ok(zone_infos(&ctrl))
+    }
+
+    /// Set the LED count of one zone (index from `zones`); the device itself checks nothing, so stay in `leds_min..=leds_max`.
+    pub fn resize_zone(&self, device: u32, zone: u32, count: u32) -> Result<(), RgbError> {
+        let mut c = Client::connect()?;
+        let ctrl = c.controller_checked(device)?;
+        let z = ctrl.zones.get(zone as usize).ok_or_else(|| err(format!("no zone {zone}")))?;
+        if count < z.leds_min || count > z.leds_max {
+            return Err(err(format!("zone '{}': {count} LEDs outside {}..={}", z.name, z.leds_min, z.leds_max)));
+        }
+        c.send(device, PKT_RESIZE_ZONE, &resize_zone_payload(zone, count))?;
+        c.controller(device).map(|_| ())
+    }
+
+    /// Full dump of a device (zones, LEDs, modes with flags) for diagnosis.
+    pub fn describe(&self, device: u32) -> Result<String, RgbError> {
+        let ctrl = Client::connect()?.controller_checked(device)?;
+        Ok(plan::describe(&ctrl))
     }
 
     /// Stop the server we started (no-op if we only attached).

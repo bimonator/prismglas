@@ -1,4 +1,4 @@
-//! Live test: rgbtest list | static R G B | rainbow | off | breathing R G B | demo
+//! Live test: rgbtest list | zones | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo
 //! OpenRGB dir: env OPENRGB_DIR or the repo's third_party copy.
 use prismglas_rgb::{Effect, Rgb, RgbManager};
 use std::{path::PathBuf, time::Duration};
@@ -36,6 +36,33 @@ fn main() {
             }
             Err(e) => println!("devices failed: {e}"),
         },
+        Some("zones") => match mgr.devices() {
+            Ok(ds) => {
+                for d in ds {
+                    println!("== device {}", d.index);
+                    println!("{}", mgr.describe(d.index).unwrap_or_else(|e| e.to_string()));
+                }
+            }
+            Err(e) => println!("devices failed: {e}"),
+        },
+        // live N1 N2: set D_LED1/D_LED2 LED counts, then red/green/blue 3 s each (read back), then white.
+        Some("live") => {
+            let n = |i: usize| a.get(i).and_then(|s: &String| s.parse().ok()).unwrap_or(24u32);
+            let sizes = vec![("D_LED1".to_string(), n(1)), ("D_LED2".to_string(), n(2))];
+            for c in [Rgb(255, 0, 0), Rgb(0, 255, 0), Rgb(0, 0, 255), Rgb(255, 255, 255)] {
+                let e = Effect::Static(c);
+                match mgr.apply_sized(0, e, 100, &sizes) {
+                    Ok(()) => {
+                        let z: Vec<String> = mgr.zones(0).unwrap_or_default().iter().map(|z| format!("{}={}", z.name, z.leds_count)).collect();
+                        println!("{e:?} sent, zones {z:?} -> {}", mgr.state(0).unwrap_or_else(|e| format!("state error: {e}")));
+                    }
+                    Err(err) => println!("{e:?} FAILED: {err}"),
+                }
+                if c != Rgb(255, 255, 255) {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+            }
+        }
         Some("static") => run(0, Effect::Static(rgb(1))),
         Some("breathing") => run(0, Effect::Breathing { color: rgb(1), speed: 50 }),
         Some("rainbow") => run(0, Effect::Rainbow { speed: 50 }),
@@ -55,7 +82,7 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(1500));
             }
         }
-        _ => eprintln!("usage: rgbtest list | static R G B | rainbow | off | breathing R G B | demo"),
+        _ => eprintln!("usage: rgbtest list | zones | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo"),
     }
     mgr.stop();
 }

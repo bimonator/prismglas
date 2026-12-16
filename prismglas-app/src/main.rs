@@ -9,6 +9,7 @@
 mod app;
 mod config;
 mod rgbwork;
+mod ui;
 
 use app::{App, Lang, Paths, Tab};
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ struct Args {
     openrgb: Option<PathBuf>,
     tab: Option<Tab>,
     lang: Option<Lang>,
+    /// Test only: skip the single-instance lock.
+    test_instance: bool,
 }
 
 fn parse_args(args: &[String]) -> Args {
@@ -37,6 +40,7 @@ fn parse_args(args: &[String]) -> Args {
         match arg.as_str() {
             "--apply" => a.apply = true,
             "--demo" => a.demo = true,
+            "--test-instance" => a.test_instance = true,
             "--config" => a.config = it.next().map(PathBuf::from),
             "--rgb-config" => a.rgb = it.next().map(PathBuf::from),
             "--openrgb-dir" => a.openrgb = it.next().map(PathBuf::from),
@@ -71,7 +75,7 @@ fn apply(p: &Paths) -> Result<(), String> {
     let mgr = prismglas_rgb::RgbManager::start(&p.openrgb).map_err(|e| format!("start: {e}"))?;
     let r = mgr.devices().map_err(|e| format!("devices: {e}")).and_then(|devs| {
         let dev = state.resolve(&devs).ok_or_else(|| format!("device '{}' (#{}) not found", state.device_name, state.device_index))?;
-        mgr.apply(dev, state.effect(), state.brightness).map_err(|e| format!("apply: {e}"))
+        rgbwork::apply_state(&mgr, dev, &state).map_err(|e| format!("apply: {e}"))
     });
     std::thread::sleep(std::time::Duration::from_secs(3));
     mgr.stop();
@@ -94,7 +98,7 @@ fn main() {
     // SAFETY: plain Win32 calls with static strings; the mutex handle lives until the process ends.
     let _single = unsafe {
         let m = CreateMutexW(None, false, w!("Local\\Prismglas"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        if GetLastError() == ERROR_ALREADY_EXISTS && !a.test_instance {
             if let Ok(h) = FindWindowW(w!("Window Class"), w!("Prismglas")) {
                 if IsIconic(h).as_bool() {
                     let _ = ShowWindow(h, SW_RESTORE);
@@ -109,7 +113,8 @@ fn main() {
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
-            .with_inner_size([900.0, 620.0])
+            .with_transparent(true) // acrylic shows through (see ui::enable_backdrop)
+            .with_inner_size([940.0, 700.0])
             .with_min_inner_size([880.0, 540.0])
             .with_icon(eframe::egui::IconData { rgba: app::icon_rgba(64), width: 64, height: 64 }),
         ..Default::default()

@@ -63,6 +63,7 @@ Du brauchst: Windows 11, [Rust](https://rustup.rs) (Toolchain `x86_64-pc-windows
 
 - Tasten-Belegung von Tastatur oder Maus ist nicht möglich, nur Beleuchtung.
 - Windows-Updates können die Oberfläche ändern; dann muss die DLL angepasst werden.
+- Adressierbare Anschlüsse (D_LED, 5 V, 3-polig) leuchten erst, wenn unter Beleuchtung die Anzahl der LEDs eingestellt ist (Standard 30). Effekte laufen über die Hardware-Modi des Mainboards (Einfarbig, Atmen, Farbwechsel); „Regenbogen“ ist dort ein Farbwechsel aller LEDs gleichzeitig. Ein echter Lauf-Regenbogen wäre nur per Software-Animation möglich und liefe nur, solange Prismglas offen ist (nicht eingebaut).
 - Nur für den privaten Gebrauch auf dem eigenen PC.
 
 ---
@@ -127,6 +128,7 @@ You need: Windows 11, [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gn
 
 - Key remapping of keyboard or mouse is not possible, only lighting.
 - Windows updates may change the shell; the DLL then needs an update.
+- Addressable headers (D_LED, 5 V, 3-pin) only light up once the LED count is set under Lighting (default 30). Effects use the board's hardware modes (solid, breathing, color cycle); "Rainbow" there is a color cycle of all LEDs at once. A true moving rainbow would need a software animation that only runs while Prismglas is open (not built).
 - For private use on your own PC only.
 
 ## Credits
@@ -135,3 +137,4 @@ You need: Windows 11, [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gn
 - Glass idea inspired by TranslucentTB; no code was copied.
 - Battery values come from a patched fork of *Wireless Device Battery Monitor*.
 - Built with [egui](https://github.com/emilk/egui) and the Rust `windows` crate.
+- UI design rules after the *unslop* skill by Damir Sokolovsky ([heydamir.design/unslop](https://heydamir.design/unslop), CC BY 4.0).

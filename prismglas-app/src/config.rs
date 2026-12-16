@@ -2,7 +2,7 @@
 //! Read: tolerant (bad lines ignored). Write: atomic (temp + rename), every line we do not manage
 //! (comments, unknown keys, order) stays exactly as it was.
 
-use prismglas_rgb::{Device, Effect, Rgb};
+use prismglas_rgb::{Device, Effect, Rgb, ZoneInfo};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -249,11 +249,16 @@ pub struct RgbState {
     pub color: [u8; 3],
     pub speed: u8,
     pub brightness: u8,
+    /// LED count per addressable connector (zone name -> count). Missing = `DEFAULT_LEDS`.
+    pub zone_leds: Vec<(String, u32)>,
 }
+
+/// Count for an addressable header nobody configured yet (one LED strip).
+pub const DEFAULT_LEDS: u32 = 30;
 
 impl Default for RgbState {
     fn default() -> Self {
-        RgbState { device_index: 0, device_name: String::new(), kind: Kind::Static, color: [0x7C, 0x5C, 0xFF], speed: 50, brightness: 100 }
+        RgbState { device_index: 0, device_name: String::new(), kind: Kind::Static, color: [0x7C, 0x5C, 0xFF], speed: 50, brightness: 100, zone_leds: Vec::new() }
     }
 }
 
@@ -295,19 +300,41 @@ impl RgbState {
         }
         s.speed = num("speed").map_or(s.speed, |v| v.min(100) as u8);
         s.brightness = num("brightness").map_or(s.brightness, |v| v.min(100) as u8);
+        // "D_LED1=24,D_LED2=30"; bad entries are skipped.
+        s.zone_leds = json_get(text, "zone_leds")
+            .map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(n, c)| Some((n.trim().to_string(), c.trim().parse().ok()?))).collect())
+            .unwrap_or_default();
         s
     }
 
     pub fn to_text(&self) -> String {
         let [r, g, b] = self.color;
         format!(
-            "{{\"device_index\":{},\"device_name\":{},\"effect\":\"{}\",\"color\":\"{r:02X}{g:02X}{b:02X}\",\"speed\":{},\"brightness\":{}}}\n",
+            "{{\"device_index\":{},\"device_name\":{},\"effect\":\"{}\",\"color\":\"{r:02X}{g:02X}{b:02X}\",\"speed\":{},\"brightness\":{},\"zone_leds\":{}}}\n",
             self.device_index,
             json_str(&self.device_name),
             self.kind.name(),
             self.speed,
-            self.brightness
+            self.brightness,
+            json_str(&self.zone_leds.iter().map(|(n, c)| format!("{n}={c}")).collect::<Vec<_>>().join(","))
         )
+    }
+
+    /// LED count of one connector as saved (or the default).
+    pub fn leds_of(&self, zone: &str) -> u32 {
+        self.zone_leds.iter().find(|(n, _)| n == zone).map_or(DEFAULT_LEDS, |e| e.1)
+    }
+
+    pub fn set_leds(&mut self, zone: &str, count: u32) {
+        match self.zone_leds.iter_mut().find(|(n, _)| n == zone) {
+            Some(e) => e.1 = count,
+            None => self.zone_leds.push((zone.to_string(), count)),
+        }
+    }
+
+    /// Counts to send for the resizable zones of a device (clamped to the device's limits).
+    pub fn sizes_for(&self, zones: &[ZoneInfo]) -> Vec<(String, u32)> {
+        zones.iter().filter(|z| z.resizable()).map(|z| (z.name.clone(), self.leds_of(&z.name).clamp(z.leds_min, z.leds_max))).collect()
     }
 
     pub fn effect(&self) -> Effect {
@@ -414,8 +441,23 @@ mod tests {
     }
 
     #[test]
+    fn zone_leds_old_file_and_sizes() {
+        // file written before zone_leds existed
+        let old = RgbState::parse("{\"device_index\":1,\"effect\":\"static\",\"color\":\"FF0000\",\"speed\":5,\"brightness\":9}");
+        assert!(old.zone_leds.is_empty());
+        assert_eq!(old.leds_of("D_LED1"), DEFAULT_LEDS);
+        let z = |n: &str, min, max| ZoneInfo { index: 0, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
+        let zones = [z("D_LED1", 0, 1024), z("D_LED2", 0, 20), z("LED_C1", 1, 1)];
+        let mut s = RgbState::parse("{\"zone_leds\":\"D_LED1=24, junk,D_LED2=x\"}");
+        assert_eq!(s.sizes_for(&zones), vec![("D_LED1".to_string(), 24), ("D_LED2".to_string(), 20)]); // default 30 clamped to 20; fixed zone skipped
+        s.set_leds("D_LED2", 8);
+        s.set_leds("D_LED1", 0);
+        assert_eq!(RgbState::parse(&s.to_text()).sizes_for(&zones), vec![("D_LED1".to_string(), 0), ("D_LED2".to_string(), 8)]);
+    }
+
+    #[test]
     fn rgb_state_roundtrip_and_tolerance() {
-        let s = RgbState { device_index: 2, device_name: "B760 \"X\" \\ DDR4".into(), kind: Kind::Rainbow, color: [1, 2, 255], speed: 70, brightness: 30 };
+        let s = RgbState { device_index: 2, device_name: "B760 \"X\" \\ DDR4".into(), kind: Kind::Rainbow, color: [1, 2, 255], speed: 70, brightness: 30, zone_leds: vec![("D_LED1".into(), 24), ("D_LED2".into(), 0)] };
         assert_eq!(RgbState::parse(&s.to_text()), s);
         assert_eq!(RgbState::parse("not json at all"), RgbState::default());
         let b = RgbState::parse("{\"effect\":\"Breathing\",\"speed\":900,\"color\":\"#ff0000\"}");

@@ -7,6 +7,7 @@ pub const PKT_CONTROLLER_COUNT: u32 = 0;
 pub const PKT_CONTROLLER_DATA: u32 = 1;
 pub const PKT_PROTOCOL_VERSION: u32 = 40;
 pub const PKT_SET_CLIENT_NAME: u32 = 50;
+pub const PKT_RESIZE_ZONE: u32 = 1000;
 pub const PKT_UPDATE_LEDS: u32 = 1050;
 pub const PKT_UPDATE_MODE: u32 = 1101;
 
@@ -38,12 +39,30 @@ pub struct Mode {
     pub colors: Vec<Color>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Zone {
+    pub name: String,
+    /// 0 single, 1 linear, 2 matrix
+    pub kind: u32,
+    pub leds_min: u32,
+    pub leds_max: u32,
+    pub leds_count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Led {
+    pub name: String,
+    pub value: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Controller {
     pub kind: u32,
     pub name: String,
     pub active_mode: u32,
     pub modes: Vec<Mode>,
+    pub zones: Vec<Zone>,
+    pub leds: Vec<Led>,
     /// Current LED colors (one per LED).
     pub colors: Vec<Color>,
 }
@@ -119,23 +138,25 @@ pub fn parse_controller(data: &[u8], proto: u32) -> Result<Controller, String> {
     for _ in 0..num_modes {
         modes.push(parse_mode(&mut r, proto)?);
     }
+    let mut zones = Vec::new();
     for _ in 0..r.u16()? {
         // zone: name, type, leds min/max/count, matrix blob
-        r.string()?;
-        r.take(16)?;
+        let name = r.string()?;
+        let (kind, leds_min, leds_max, leds_count) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let matrix = r.u16()? as usize;
         r.take(matrix)?;
         if proto >= 4 {
             return Err("protocol >= 4 not supported".into());
         }
+        zones.push(Zone { name, kind, leds_min, leds_max, leds_count });
     }
+    let mut leds = Vec::new();
     for _ in 0..r.u16()? {
-        r.string()?; // led name
-        r.u32()?; // led value
+        leds.push(Led { name: r.string()?, value: r.u32()? });
     }
     let n = r.u16()? as usize;
     let colors = (0..n).map(|_| r.color()).collect::<Result<Vec<_>, _>>()?;
-    Ok(Controller { kind, name, active_mode, modes, colors })
+    Ok(Controller { kind, name, active_mode, modes, zones, leds, colors })
 }
 
 fn parse_mode(r: &mut Reader, proto: u32) -> Result<Mode, String> {
@@ -201,6 +222,14 @@ pub fn update_mode_payload(index: u32, m: &Mode, proto: u32) -> Vec<u8> {
     put_colors(&mut v, &m.colors);
     let n = v.len() as u32;
     v[0..4].copy_from_slice(&n.to_le_bytes());
+    v
+}
+
+/// Payload of RGBCONTROLLER_RESIZEZONE: zone index, new LED count.
+pub fn resize_zone_payload(zone: u32, count: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8);
+    put_u32(&mut v, zone);
+    put_u32(&mut v, count);
     v
 }
 
@@ -274,6 +303,14 @@ mod tests {
         assert_eq!((m.colors_max, m.speed, m.brightness, m.color_mode), (1, 50, 7, 2));
         assert_eq!(m.colors, vec![[1, 2, 3]]);
         assert_eq!(c.colors, vec![[10, 20, 30], [40, 50, 60]]);
+        assert_eq!(c.zones, vec![Zone { name: "Z".into(), kind: 1, leds_min: 2, leds_max: 2, leds_count: 2 }]);
+        assert_eq!(c.leds.len(), 2);
+        assert_eq!(c.leds[1].name, "L1");
+    }
+
+    #[test]
+    fn resize_payload() {
+        assert_eq!(resize_zone_payload(3, 24), [3, 0, 0, 0, 24, 0, 0, 0]);
     }
 
     #[test]
