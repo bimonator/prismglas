@@ -1,0 +1,28 @@
+[package]
+name = "glasleiste-tap"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Foundation",
+  "System",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+# Same version cargo already resolves for `windows`; the #[interface]/#[implement] macros name it directly.
+[dependencies.windows-core]
+version = "0.62"

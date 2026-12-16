@@ -1,0 +1,119 @@
+//! Prismglas: one window for the taskbar glass (`config.txt`, read live by the glasleiste DLL) and RGB lighting
+//! (OpenRGB through `prismglas-rgb`). Lives only while the window is open.
+//!   prismglas.exe                       the window
+//!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log)
+//! Options: `--config <path>`, `--rgb-config <path>`, `--openrgb-dir <dir>`, `--tab glas|akku|licht|ueber`,
+//! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
+#![windows_subsystem = "windows"]
+
+mod app;
+mod config;
+mod rgbwork;
+
+use app::{App, Lang, Paths, Tab};
+use std::path::PathBuf;
+use windows::core::w;
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+
+const TITLE: &str = "Prismglas";
+
+#[derive(Default)]
+struct Args {
+    apply: bool,
+    demo: bool,
+    config: Option<PathBuf>,
+    rgb: Option<PathBuf>,
+    openrgb: Option<PathBuf>,
+    tab: Option<Tab>,
+    lang: Option<Lang>,
+}
+
+fn parse_args(args: &[String]) -> Args {
+    let mut a = Args::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--apply" => a.apply = true,
+            "--demo" => a.demo = true,
+            "--config" => a.config = it.next().map(PathBuf::from),
+            "--rgb-config" => a.rgb = it.next().map(PathBuf::from),
+            "--openrgb-dir" => a.openrgb = it.next().map(PathBuf::from),
+            "--tab" => a.tab = it.next().and_then(|t| Tab::parse(t)),
+            "--lang" => a.lang = it.next().and_then(|l| (l == "en").then_some(Lang::En).or((l == "de").then_some(Lang::De))),
+            _ => {}
+        }
+    }
+    a
+}
+
+fn env_dir(var: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(var).unwrap_or_default())
+}
+
+fn paths(a: &Args) -> Paths {
+    let roaming = env_dir("APPDATA");
+    let local = env_dir("LOCALAPPDATA").join("prismglas");
+    let rgb = a.rgb.clone().unwrap_or_else(|| roaming.join("prismglas").join("rgb.json"));
+    Paths {
+        config: a.config.clone().unwrap_or_else(|| roaming.join("glasleiste").join("config.txt")),
+        lang: rgb.with_file_name("app.txt"),
+        rgb,
+        openrgb: a.openrgb.clone().unwrap_or_else(|| local.join("openrgb")),
+        logs: local,
+    }
+}
+
+/// Headless: saved state -> OpenRGB -> apply -> keep the server ~3 s so the hardware takes it -> stop.
+fn apply(p: &Paths) -> Result<(), String> {
+    let Some(state) = config::load_rgb(&p.rgb) else { return Ok(()) }; // nothing saved, nothing to do
+    let mgr = prismglas_rgb::RgbManager::start(&p.openrgb).map_err(|e| format!("start: {e}"))?;
+    let r = mgr.devices().map_err(|e| format!("devices: {e}")).and_then(|devs| {
+        let dev = state.resolve(&devs).ok_or_else(|| format!("device '{}' (#{}) not found", state.device_name, state.device_index))?;
+        mgr.apply(dev, state.effect(), state.brightness).map_err(|e| format!("apply: {e}"))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    mgr.stop();
+    r
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let a = parse_args(&argv);
+    let p = paths(&a);
+    if a.apply {
+        if let Err(e) = apply(&p) {
+            let _ = std::fs::create_dir_all(&p.logs);
+            let _ = std::fs::write(p.logs.join("apply.log"), format!("{e}\n"));
+        }
+        return;
+    }
+
+    // Single instance: a second start raises the first window.
+    // SAFETY: plain Win32 calls with static strings; the mutex handle lives until the process ends.
+    let _single = unsafe {
+        let m = CreateMutexW(None, false, w!("Local\\Prismglas"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = FindWindowW(w!("Window Class"), w!("Prismglas")) {
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            }
+            return;
+        }
+        m
+    };
+
+    let native = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size([900.0, 620.0])
+            .with_min_inner_size([880.0, 540.0])
+            .with_icon(eframe::egui::IconData { rgba: app::icon_rgba(64), width: 64, height: 64 }),
+        ..Default::default()
+    };
+    let (tab, lang, demo) = (a.tab.unwrap_or(Tab::Glas), a.lang, a.demo);
+    let _ = eframe::run_native(TITLE, native, Box::new(move |cc| Ok(Box::new(App::new(cc, p, tab, lang, demo)))));
+}

@@ -1,0 +1,10 @@
+[workspace]
+members = ["glasleiste-tap", "glasleiste", "glasleiste-settings", "prismglas-rgb", "prismglas-app"]
+resolver = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+# panic stays "unwind": Cargo cannot set it per package, and the DLL needs catch_unwind.
