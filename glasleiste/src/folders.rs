@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsIconic, KillTimer,
@@ -43,6 +44,7 @@ fn run_loop() {
         // Picks up the switch in the config (and windows opened before we started).
         let poll = SetTimer(None, 0, 2000, None);
         let mut was_on = false;
+        let mut no_battery = None;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.message == WM_TIMER && msg.wParam.0 != poll {
@@ -57,6 +59,15 @@ fn run_loop() {
                     release();
                 }
                 was_on = on;
+                // `battery=off`: the battery program hides its own readout while somebody holds this name (the DLL does while it draws one).
+                let off = CONFIG.get().is_some_and(|c| crate::has(c, "battery", "off"));
+                if off && no_battery.is_none() {
+                    no_battery = CreateMutexW(None, false, w!("Local\\glasleiste-battery-embedded")).ok();
+                } else if !off {
+                    if let Some(m) = no_battery.take() {
+                        let _ = CloseHandle(m);
+                    }
+                }
             }
             DispatchMessageW(&msg);
         }

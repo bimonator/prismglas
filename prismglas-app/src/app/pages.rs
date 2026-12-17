@@ -68,6 +68,11 @@ impl App {
             self.update_card(ui);
             ui.add_space(4.0);
         }
+        self.update_popup(ui.ctx());
+        if matches!(gpu::get(&self.gpu), Gpu::Available(_) | Gpu::Downloading(_) | Gpu::Installing) {
+            self.gpu_card(ui);
+            ui.add_space(4.0);
+        }
         self.temperature_card(ui);
         let Some(s) = self.sys.clone() else { return };
         for d in &s.disks {
@@ -172,6 +177,13 @@ impl App {
             ui.label(dim(&format!("{}, BIOS {}, {}", board.maker, board.bios, board.bios_date)));
         });
         ui.add_space(4.0);
+        if gpu::card(&list).is_some() {
+            if gpu::get(&self.gpu) == Gpu::Unknown {
+                self.check_gpu(ui.ctx());
+            }
+            self.gpu_card(ui);
+            ui.add_space(4.0);
+        }
         self.driver_updates(ui);
         ui.add_space(4.0);
         card(ui, |ui| {
@@ -180,7 +192,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(&d.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(url) = drivers::gpu_url(&d.name).filter(|_| d.class == drivers::Class::Graphics) {
+                        if let Some(url) = drivers::gpu_url(&d.name).filter(|_| d.class == drivers::Class::Graphics && gpu::card(&list).is_none()) {
                             if ui::pill_button(ui, tr(l, "Neuesten holen", "Get the latest"), false, 0.0).clicked() {
                                 open_url(url);
                             }
@@ -192,6 +204,61 @@ impl App {
                 });
             }
         });
+    }
+
+    pub(super) fn check_gpu(&self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        gpu::check(&self.gpu, move || ctx.request_repaint());
+    }
+
+    fn gpu_card(&mut self, ui: &mut Ui) {
+        let l = self.lang;
+        let st = gpu::get(&self.gpu);
+        let dir = self.paths.logs.join("update");
+        let (mut go, mut check) = (None, false);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(match &st {
+                    Gpu::Available(r) | Gpu::Downloading(r) => format!("{} {}", tr(l, "NVIDIA-Grafiktreiber", "NVIDIA graphics driver"), r.version),
+                    _ => tr(l, "NVIDIA-Grafiktreiber", "NVIDIA graphics driver").into(),
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &st {
+                    Gpu::Available(r) => {
+                        if ui::pill_button(ui, tr(l, "Laden und installieren", "Download and install"), true, 0.0).clicked() {
+                            go = Some(r.clone());
+                        }
+                    }
+                    Gpu::Unknown | Gpu::Checking | Gpu::Downloading(_) | Gpu::Installing => {}
+                    _ => check = ui::pill_button(ui, tr(l, "Erneut suchen", "Check again"), false, 0.0).clicked(),
+                });
+            });
+            let t = match &st {
+                Gpu::Unknown | Gpu::Checking => tr(l, "Fragt NVIDIA nach dem neuesten Treiber", "Asking NVIDIA for the latest driver").into(),
+                Gpu::Current => tr(l, "Du hast den neuesten Treiber", "You have the latest driver").into(),
+                Gpu::Available(r) => format!("{} {}. {}", tr(l, "Direkt von NVIDIA,", "Straight from NVIDIA,"), r.size, tr(l, "Danach öffnet sich das Installationsprogramm von NVIDIA.", "NVIDIA's installer opens afterwards.")),
+                Gpu::Downloading(r) => {
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    let done = std::fs::metadata(gpu::file(&dir)).map_or(0, |m| m.len());
+                    format!("{}: {} {} {}", tr(l, "Wird geladen", "Downloading"), bytes(done), tr(l, "von", "of"), r.size)
+                }
+                Gpu::Installing => tr(l, "Folge dem Fenster von NVIDIA. Der Bildschirm kann kurz schwarz werden.", "Follow NVIDIA's window. The screen may go black briefly.").into(),
+                Gpu::Installed => tr(l, "Installiert, fertig", "Installed, all done").into(),
+                Gpu::Unreachable => tr(l, "NVIDIA antwortet gerade nicht", "NVIDIA does not answer right now").into(),
+                Gpu::Declined => tr(l, "Abgebrochen, es wurde nichts verändert", "Cancelled, nothing was changed").into(),
+                Gpu::Failed => tr(l, "Der Download hat nicht geklappt, es wurde nichts verändert", "The download failed, nothing was changed").to_string(),
+            };
+            ui.label(egui::RichText::new(t).color(if st == Gpu::Failed { ui::ERR } else { ui::TEXT2 }));
+        });
+        if st == Gpu::Installed {
+            self.drivers = None; // read the new version
+        }
+        if check {
+            self.check_gpu(ui.ctx());
+        }
+        if let Some(r) = go {
+            let ctx = ui.ctx().clone();
+            gpu::install(&self.gpu, r, dir, move || ctx.request_repaint());
+        }
     }
 
     fn driver_updates(&mut self, ui: &mut Ui) {
@@ -255,6 +322,34 @@ impl App {
     pub(super) fn check_update(&self, ctx: &egui::Context) {
         let ctx = ctx.clone();
         update::check(&self.update, move || ctx.request_repaint());
+    }
+
+    /// Once per start, over the Overview. "Later" leaves the card there.
+    fn update_popup(&mut self, ctx: &egui::Context) {
+        let Update::Available(r) = update::get(&self.update) else { return };
+        if self.update_later {
+            return;
+        }
+        let l = self.lang;
+        let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(16.0).inner_margin(24.0).stroke(Stroke::new(1.0, ui::w(24)));
+        let m = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading(format!("Prismglas {} {}", r.version(), tr(l, "ist da", "is out")));
+            ui.label(tr(l, "Empfohlen: Updates beheben Fehler und bringen Neues. Deine Einstellungen bleiben.", "Recommended: updates fix problems and bring new features. Your settings stay."));
+            ui.label(dim(tr(l, "Die Taskleiste kann kurz verschwinden, offene Ordnerfenster werden dann geschlossen.", "The taskbar may disappear for a moment, open folder windows are closed then.")));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let go = ui::pill_button(ui, tr(l, "Update installieren", "Install update"), true, 0.0).clicked();
+                (go, ui::pill_button(ui, tr(l, "Später", "Later"), false, 0.0).clicked())
+            })
+            .inner
+        });
+        let (go, later) = m.inner;
+        if go {
+            let c = ctx.clone();
+            update::install(&self.update, r, self.paths.logs.join("update"), move || c.request_repaint());
+        }
+        self.update_later = go || later || m.should_close();
     }
 
     fn update_card(&mut self, ui: &mut Ui) {

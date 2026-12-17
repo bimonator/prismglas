@@ -1,6 +1,6 @@
 //! Board info, installed non-Microsoft drivers, Windows Update driver search/install, vendor links.
 
-use windows::core::{BSTR, PCWSTR};
+use windows::core::{Interface, BSTR, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL};
 use windows::Win32::System::Com::*;
@@ -245,7 +245,10 @@ fn list_updates() -> Result<Vec<Update>, Fail> {
         for i in 0..c.Count().map_err(e)? {
             let u = c.get_Item(i).map_err(e)?;
             let size = u.MaxDownloadSize().map(|d| d.Anonymous2.Lo64).unwrap_or(0);
-            v.push(Update { id: id_of(&u)?, title: u.Title().map(|t| t.to_string()).unwrap_or_default(), date: ole_date(u.LastDeploymentChangeTime().unwrap_or(0.0)), size });
+            // The device's own name says more than "Apple, Inc. USBDevice Driver Update (552.0.0.0)".
+            let model = u.cast::<IWindowsDriverUpdate>().and_then(|d| d.DriverModel()).map(|t| t.to_string()).unwrap_or_default();
+            let title = if model.trim().is_empty() { u.Title().map(|t| t.to_string()).unwrap_or_default() } else { model };
+            v.push(Update { id: id_of(&u)?, title, date: ole_date(u.LastDeploymentChangeTime().unwrap_or(0.0)), size });
         }
     }
     Ok(v)

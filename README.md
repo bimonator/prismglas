@@ -14,7 +14,7 @@ Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Gla
 | **Glas** | Ein Klick für alles (Original, Klar, Glas), oder fein eingestellt: Taskleiste (alle Monitore), Startmenü, Suche und das Fenster Windows-Einstellungen **einzeln**, mit kleinem Bild, was gemeint ist. Beim Datei-Explorer werden Tab- und Adressleiste zu Glas. Zur Wahl steht jeweils: Original, komplett durchsichtig oder Glas (Acryl). Stärke per Regler, Farbe per Klick. Die dünne Linie oben an der Taskleiste lässt sich ausblenden. Das Glas bleibt auch, wenn du in ein anderes Fenster klickst. |
 | **Beleuchtung** | Mainboard und alle Geräte, die OpenRGB kennt (Maus, Tastatur, Headset, RAM ...). Beim Mainboard bekommt jeder Anschluss seinen eigenen Effekt: **blinken lassen**, im Gehäusebild anklicken, wo es leuchtet, Farbe wählen. |
 | **Lüfter** | BIOS (Standard), Leise, Normal, Volle Leistung oder eigene Kurve pro Lüfter (5 Punkte, nie unter 20 %). Diagramme zeigen Temperatur und Drehzahl, und welcher Teil der Kurve bei dir gerade zählt. Gilt auch bei geschlossenem Fenster. |
-| **Treiber** | Installierte Treiber, Suche und Installation über Windows Update, Links zur Seite deines Mainboards und deiner Grafikkarte. Kein BIOS-Update. |
+| **Treiber** | Installierte Treiber, neuester NVIDIA-Grafiktreiber direkt in der App, alles andere über Windows Update, Link zur Seite deines Mainboards. Kein BIOS-Update. |
 | **Einstellungen** | Update installieren, Sprache (Englisch oder Deutsch), Logs. |
 
 ![Überblick](docs/img/overview.png)
@@ -85,7 +85,7 @@ A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search*
 | **Glass** | One click for everything (original, clear, glass), or in detail: taskbar (all monitors), Start menu, search and the Windows Settings window **separately**, each with a small picture of what it is. File Explorer gets a glass tab strip and address bar. Choose between: original, fully see-through, or glass (acrylic). Strength slider, one-click colors. The thin line on top of the taskbar can be hidden. The glass stays when you click into another window. |
 | **Lighting** | Motherboard and every device OpenRGB knows (mouse, keyboard, headset, memory ...). Each motherboard connector gets its own effect: **let it blink**, click in the case picture where it shines, pick a color. |
 | **Fans** | BIOS (default), Quiet, Normal, Full power or a custom curve per fan (5 points, never below 20 %). Diagrams show temperature and speed, and which part of the curve matters right now. Keeps working with the window closed. |
-| **Drivers** | Installed drivers, search and installation through Windows Update, links to the pages of your motherboard and graphics card. No BIOS updates. |
+| **Drivers** | Installed drivers, the latest NVIDIA graphics driver right in the app, everything else through Windows Update, a link to the page of your motherboard. No BIOS updates. |
 | **Settings** | Install updates, language (English or German), logs. |
 
 ![Overview](docs/img/overview.png)

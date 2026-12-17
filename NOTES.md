@@ -48,8 +48,8 @@ visualtreewatcher.cpp (which uses VisualTreeHelper::GetParent instead of the map
 Each match is logged (`found taskbar BackgroundFill ...`), so the log shows whether detection works.
 
 ## Flow
-1. `run` finds Explorer via `Shell_TrayWnd`, calls `InitializeXamlDiagnosticsEx` (60 x 500 ms, new
-   thread and new endpoint name per attempt) with Explorer's PID, the DLL path, `CLSID_TAP`, and
+1. `run` finds Explorer via `Shell_TrayWnd`, calls `InitializeXamlDiagnosticsEx` (one try per child process, repeated
+   while that Explorer lives: after a refusal every further try of the same process fails) with Explorer's PID, the DLL path, `CLSID_TAP`, and
    its own PID as initialization data.
 2. DLL: `SetSite` -> reads starter PID -> `AdviseVisualTreeChange` (separate thread) -> signals
    `Local\glasleiste-ready-<starterPid>`.
@@ -95,6 +95,7 @@ so it slides with the taskbar instead of popping up. Shown on every monitor that
   Right click sets `Handled`, otherwise the taskbar menu opens too.
 - Mutex `Local\glasleiste-battery-embedded` is held while a readout is in a tree: the overlay hides. If the XAML fails to load, the
   mutex is missing and the overlay simply stays.
+- `battery=off`: the starter holds the same mutex (`folders.rs`, 2 s timer), otherwise the overlay would come back.
 - shortcut: colours are the dark-taskbar ones (`shortcut:` comment in battery.rs).
 
 ## Second monitor
@@ -205,6 +206,8 @@ Not supported here: Sharkoon Skiller SGK25 (258A:0049, id shared by many keyboar
 NVMe health log through `IOCTL_STORAGE_QUERY_PROPERTY` with access 0: no administrator rights. SATA SMART would need them, so only the temperature.
 Drivers only through the Windows Update Agent; installing starts `prismglas.exe --install-drivers <GUIDs>` elevated, it searches again and installs only
 what Windows Update offers for this PC. The Gigabyte site answers automated requests with 403, so there is only a link. No BIOS updates on purpose.
+NVIDIA (`prismglas-app/src/gpu.rs`): the driver search behind nvidia.com (undocumented, may change; then the card says "does not answer"). The installer must
+come from `*.download.nvidia.com` and carry a valid signature of NVIDIA Corporation; its own window does the rest. Windows' 32.0.16.1088 = NVIDIA's 610.88.
 
 ## Updates (`prismglas-app/src/update.rs`, `scripts/release.ps1`)
 `releases/latest` of the repository -> tag newer than the app -> `Prismglas-Setup.exe`, SHA256 compared with the `digest` GitHub publishes -> setup with

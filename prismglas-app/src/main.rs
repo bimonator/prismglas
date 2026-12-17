@@ -11,6 +11,7 @@ mod app;
 mod config;
 mod fans;
 mod fansvc;
+mod gpu;
 mod lightsetup;
 mod rgbwork;
 mod sysinfo;

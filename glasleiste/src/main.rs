@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use windows::core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR, GUID, w, s};
+use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, GUID, w, s};
 use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_HANDLE_OPTIONS, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
@@ -208,8 +208,17 @@ fn run(opts: &Opts) -> Result<(), String> {
             last_restart = Some(now);
         }
         last_pid = pid;
-        inject_via_child(pid, &dll, &data, true)?;
-        println!("injected into explorer pid {pid}");
+        // A young Explorer refuses for a while. Once refused, every later try of the same process fails too, so each try is a new child.
+        let mut wait = Duration::from_millis(500);
+        while let Err(e) = inject_via_child(pid, &dll, &data, true) {
+            eprintln!("glasleiste: explorer pid {pid}: {e}, trying again");
+            if !is_explorer(pid) {
+                break;
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_secs(10));
+        }
+        println!("attached to explorer pid {pid}");
         wait_exit(pid);
         println!("explorer pid {pid} ended, waiting for the new one");
     }
@@ -253,9 +262,13 @@ fn grant_app_packages(dir: Option<&Path>, write: bool) {
 }
 
 fn enabled(cfg: &Path, key: &str) -> bool {
+    has(cfg, key, "on")
+}
+
+fn has(cfg: &Path, key: &str, value: &str) -> bool {
     std::fs::read_to_string(cfg).is_ok_and(|t| {
         t.lines().any(|l| {
-            l.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case("on"))
+            l.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case(value))
         })
     })
 }
@@ -411,43 +424,24 @@ fn wait_for_explorer(not_pid: u32) -> Result<u32, String> {
     }
 }
 
-/// `wait_ready` (Explorer only): retry 60 x 500 ms and wait for the DLL's ready event. Other hosts:
-/// one try, fire-and-forget (the caller polls).
+/// One try, the caller repeats it in a new process. `wait_ready` (Explorer only): wait for the DLL's ready event.
 fn inject(init: InitXamlDiag, pid: u32, dll: &Path, data: &str, me: u32, wait_ready: bool) -> Result<(), String> {
     // SAFETY: plain event creation; closed at the end of this function.
     let ready = unsafe { CreateEventW(None, true, false, &HSTRING::from(format!("Local\\glasleiste-ready-{me}-{pid}"))) }
         .map_err(|e| e.to_string())?;
     let dll_w: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
     let data = HSTRING::from(data);
-    let mut last = Error::empty();
-    let tries = if wait_ready { 60 } else { 1 };
-    for _ in 0..tries {
-        let name = HSTRING::from(format!("VisualDiagConnection{}", CONN.fetch_add(1, SeqCst) + 1));
-        let (dll_w, data) = (dll_w.clone(), data.clone());
-        // InitializeXamlDiagnosticsEx works once per thread: use a fresh thread per attempt.
-        let hr = std::thread::spawn(move || {
-            // SAFETY: all pointers are NUL-terminated and live until the call returns; a null
-            // second argument selects the default diagnostics DLL (same as TranslucentTB).
-            unsafe { init(PCWSTR(name.as_ptr()), pid, PCWSTR::null(), PCWSTR(dll_w.as_ptr()), CLSID_TAP, PCWSTR(data.as_ptr())) }
-        })
-        .join()
-        .map_err(|_| "injection thread panicked".to_string())?;
-        if hr.is_ok() {
-            // SAFETY: `ready` is the event created above.
-            let got = if wait_ready { unsafe { WaitForSingleObject(ready, 35_000) } } else { WAIT_OBJECT_0 };
-            if got != WAIT_OBJECT_0 {
-                eprintln!("glasleiste: no ready signal from the TAP in 35 s (see %LOCALAPPDATA%\\glasleiste\\tap.log)");
-            }
-            // SAFETY: closing our own handle.
-            let _ = unsafe { CloseHandle(ready) };
-            return Ok(());
-        }
-        last = Error::from(hr);
-        std::thread::sleep(Duration::from_millis(500));
+    let name = HSTRING::from(format!("VisualDiagConnection{}", CONN.fetch_add(1, SeqCst) + 1));
+    // SAFETY: all pointers are NUL-terminated and live until the call returns; a null
+    // second argument selects the default diagnostics DLL (same as TranslucentTB).
+    let hr = unsafe { init(PCWSTR(name.as_ptr()), pid, PCWSTR::null(), PCWSTR(dll_w.as_ptr()), CLSID_TAP, PCWSTR(data.as_ptr())) };
+    // SAFETY: `ready` is the event created above.
+    if hr.is_ok() && wait_ready && unsafe { WaitForSingleObject(ready, 35_000) } != WAIT_OBJECT_0 {
+        eprintln!("glasleiste: no ready signal from the TAP in 35 s (see %LOCALAPPDATA%\\glasleiste\\tap.log)");
     }
     // SAFETY: closing our own handle.
     let _ = unsafe { CloseHandle(ready) };
-    Err(format!("InitializeXamlDiagnosticsEx failed {tries}x: {last}"))
+    hr.ok().map_err(|e| format!("InitializeXamlDiagnosticsEx failed: {e}"))
 }
 
 /// Sleeps (no polling) until the process ends.

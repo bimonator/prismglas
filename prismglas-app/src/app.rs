@@ -7,6 +7,7 @@ use crate::config::{self, alpha_to_pct, pct_to_alpha, Glass, Kind, Layer, Look, 
 use crate::fans::{self, FanState, FanWorker, Preset, Snapshot};
 use crate::{fansvc, lightsetup};
 use crate::rgbwork::{sort_devices, Msg, Worker};
+use crate::gpu::{self, Gpu, GpuState};
 use crate::sysinfo::{Search, SearchState, Snap, SysWorker};
 use crate::ui::{self, card, dim, muted};
 use crate::update::{Update, UpdateState};
@@ -139,7 +140,10 @@ pub struct App {
     driver_search: SearchState,
     /// Offered drivers the user switched off.
     driver_skip: HashSet<String>,
+    gpu: GpuState,
     update: UpdateState,
+    /// "Later" was clicked in the pop-up.
+    update_later: bool,
     /// Look for a new version when the app opens.
     updates: bool,
     /// Connectors per device index (for the LED-count section).
@@ -397,7 +401,9 @@ impl App {
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
             updates: prefs.updates,
+            gpu: Arc::new(Mutex::new(Gpu::Unknown)),
             update: Arc::new(Mutex::new(Update::Unknown)),
+            update_later: false,
             driver_search: Arc::new(Mutex::new(Search::Idle)),
             driver_skip: HashSet::new(),
             drivers: None,
@@ -433,6 +439,8 @@ impl App {
         };
         if app.updates && !app.demo {
             app.check_update(&cc.egui_ctx);
+            let _ = std::fs::remove_file(gpu::file(&app.paths.logs.join("update"))); // 1 GB, left if the window was closed while downloading
+            app.check_gpu(&cc.egui_ctx);
         }
         app
     }

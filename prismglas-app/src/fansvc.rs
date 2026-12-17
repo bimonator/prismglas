@@ -10,7 +10,7 @@ use windows::core::{w, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 const EXE: &str = "prismglas-fansvc.exe";
 const PIPE_BUSY: i32 = 231;
@@ -124,7 +124,8 @@ pub fn elevated(exe: &std::path::Path, args: &str, wait_ms: u32) -> Result<u32, 
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
-        nShow: SW_HIDE.0,
+        // Our own helpers work unseen; a program without arguments is an installer with a window.
+        nShow: if args.len() > 1 { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
         ..Default::default()
     };
     // SAFETY: SHELLEXECUTEINFOW is filled completely and the buffers outlive the call. The process handle is ours (NOCLOSEPROCESS)
