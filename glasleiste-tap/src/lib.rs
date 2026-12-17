@@ -566,9 +566,12 @@ fn broadcast(cfg: &Config) {
 }
 
 /// File Explorer windows: only the Explorer process has them (this module also runs in Start, Search and Settings).
+/// shortcut: whole-window glass (`folder`, `winui`) is off, it fell back to grey or black on focus changes; until that is fixed the
+/// starter's glass tab and address bar are all there is.
 fn folder_windows(cfg: &Config) {
     if std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))) {
-        folder::set(cfg.explorer_look());
+        const WHOLE_WINDOW: bool = false;
+        folder::set(cfg.explorer_look().filter(|_| WHOLE_WINDOW));
     }
 }
 

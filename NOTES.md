@@ -110,6 +110,8 @@ without tint. Without focus Windows turns host acrylic off; `keep_glass` in the 
 suspended Settings process must not hold up the Start menu.
 
 ## File Explorer windows (`glasleiste/src/folders.rs`, `glasleiste-tap/src/folder.rs`, `winui.rs`)
+**Whole-window glass is switched off since 0.3.2** (`WHOLE_WINDOW` in `glasleiste-tap/src/lib.rs`): on the owner's PC it fell back to grey or black
+whenever another window came up, sometimes until Explorer windows were reopened. Cause not found yet. Only the starter's header glass is active.
 - Backdrop: the starter sets `DWMWA_SYSTEMBACKDROP_TYPE` = 3 on every `CabinetWClass` window (`EVENT_OBJECT_SHOW`, config switch by a 2 s timer).
   Off / tray "Quit" sets Explorer's own value 4 again.
 - File list, navigation pane, status bar are GDI. The DLL replaces `BitBlt`, `FillRect` and `EndBufferedPaint` in the import tables of six system

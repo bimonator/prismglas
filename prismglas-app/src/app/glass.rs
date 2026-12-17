@@ -38,9 +38,9 @@ impl Area {
         }
     }
 
-    /// The search is only text, a clear one could not be read.
+    /// The search is only text, a clear one could not be read. Explorer's header is Windows' own glass: on or off.
     fn looks(self) -> &'static [Look] {
-        if self == Area::Search {
+        if matches!(self, Area::Search | Area::Explorer) {
             &[Look::Original, Look::Glass]
         } else {
             &Look::ALL
@@ -53,8 +53,8 @@ impl Area {
         }
         Some(match self.layer(&mut g.clone()).mode {
             Mode::Default => Look::Original,
-            Mode::Clear => Look::Clear,
-            Mode::Acrylic | Mode::Blur => Look::Glass,
+            Mode::Clear if self != Area::Explorer => Look::Clear,
+            _ => Look::Glass,
         })
     }
 
@@ -157,7 +157,9 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
             }
         }
         Area::All | Area::Explorer => {
-            surface(at(20.0, top, 120.0, 60.0), &g.explorer, false);
+            // Only the header of a folder window is glass, the rest stays as Windows draws it.
+            surface(at(20.0, top, 120.0, 60.0), &Layer { mode: Mode::Default, ..g.explorer }, false);
+            surface(at(20.0, top, 120.0, 14.0), &g.explorer, false);
             bit(26.0, top + 5.0, 70.0, 6.0, 80);
             bit(102.0, top + 5.0, 32.0, 6.0, 80);
             for i in 0..4 {
@@ -202,6 +204,9 @@ impl App {
         let (area, g) = (self.area, &mut self.glass);
         ui::enter(ui, "area", area as u64, |ui| card(ui, |ui| {
             ui.heading(area.name(l));
+            if area == Area::Explorer {
+                ui.label(dim(tr(l, "Tab- und Adressleiste", "Tab and address bar")));
+            }
             let cur = area.current(g);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -221,7 +226,7 @@ impl App {
                     }
                 }
             });
-            if area.current(g) == Some(Look::Glass) {
+            if area != Area::Explorer && area.current(g) == Some(Look::Glass) {
                 let now = *area.layer(g);
                 let (mut c, mut pct) = (now.rgb, alpha_to_pct(now.alpha));
                 ui.horizontal(|ui| {

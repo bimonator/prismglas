@@ -14,7 +14,7 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 
 ## Was drin ist
 
-- **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und Datei-Explorer
+- **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
 - **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann
 - **Lüfter**: leise, normal, volle Leistung oder eigene Kurve
 - **Treiber**: NVIDIA und Windows Update mit einem Klick
@@ -35,7 +35,7 @@ Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original
 
 - Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E) und den kostenlosen Treiber [PawnIO](https://pawnio.eu).
 - Nicht jede Maus, Tastatur oder Headset lässt andere Programme ans Licht.
-- Explorer-Glas gibt es im dunklen Modus. Die Systemsteuerung bekommt es nur oben.
+- Beim Datei-Explorer werden nur Tab- und Adressleiste zu Glas.
 - SSD-Zustand gibt es für NVMe-Laufwerke.
 - Ein Windows-Update kann die Oberfläche ändern, dann braucht Prismglas ein Update.
 

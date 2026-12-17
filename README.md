@@ -14,7 +14,7 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 
 ## What you get
 
-- **Glass** for taskbar, Start menu, search, Windows Settings and File Explorer
+- **Glass** for taskbar, Start menu, search, Windows Settings and the tab bar of File Explorer
 - **Lighting** for your motherboard and other devices OpenRGB supports
 - **Fans**: quiet, normal, full power or your own curve
 - **Drivers**: NVIDIA and Windows Update with one click
@@ -35,7 +35,7 @@ Remove it under Settings, Apps. Set everything back to stock Windows with **Orig
 
 - Fan control needs a motherboard with an ITE chip (tested: IT8689E) and the free driver [PawnIO](https://pawnio.eu).
 - Not every mouse, keyboard or headset lets other programs control its light.
-- Explorer glass needs the dark theme. Control Panel only gets it at the top.
+- File Explorer only gets glass in the tab and address bar.
 - SSD health works for NVMe drives.
 - A Windows update can change the shell, then the glass needs an update of Prismglas.
 
