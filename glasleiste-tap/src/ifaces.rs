@@ -116,6 +116,8 @@ pub struct Color {
 
 /// AcrylicBackgroundSource::Backdrop
 pub const ACRYLIC_BACKDROP: i32 = 1;
+/// AcrylicBackgroundSource::HostBackdrop (samples the desktop behind the window)
+pub const ACRYLIC_HOST_BACKDROP: i32 = 0;
 
 #[interface("79bbcf4e-cd66-4f1b-a8b6-cd6d2977c18d")]
 pub unsafe trait IAcrylicBrush: IUnknown {
@@ -151,17 +153,7 @@ pub unsafe trait ISolidColorBrush: IUnknown {
 // ---- Battery text in the system tray (SDK 10.0.26100: windows.ui.xaml.h / windows.ui.xaml.controls.h).
 // Slots we never call are `sNN` placeholders that only keep the vtable order intact.
 
-/// Windows.UI.Xaml.Thickness (four doubles, passed by hidden pointer on x64 like in C++).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Thickness {
-    pub left: f64,
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-}
-
-/// Windows.UI.Xaml.IUIElement up to Tapped (also the pointer we hand to `IVector<UIElement>`).
+/// Windows.UI.Xaml.IUIElement up to RightTapped (also the pointer we hand to `IVector<UIElement>`).
 #[interface("676d0be9-b65c-41c6-ba40-58cf87f201c1")]
 pub unsafe trait IUIElement: IUnknown {
     pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
@@ -238,40 +230,45 @@ pub unsafe trait IUIElement: IUnknown {
     /// `token` is an EventRegistrationToken (one i64).
     pub fn add_Tapped(&self, handler: *mut c_void, token: *mut i64) -> HRESULT;
     pub fn remove_Tapped(&self, token: i64) -> HRESULT;
+    pub fn add_DoubleTapped(&self, handler: *mut c_void, token: *mut i64) -> HRESULT;
+    pub fn remove_DoubleTapped(&self, token: i64) -> HRESULT;
+    pub fn add_Holding(&self, handler: *mut c_void, token: *mut i64) -> HRESULT;
+    pub fn remove_Holding(&self, token: i64) -> HRESULT;
+    pub fn add_RightTapped(&self, handler: *mut c_void, token: *mut i64) -> HRESULT;
+    pub fn remove_RightTapped(&self, token: i64) -> HRESULT;
+}
+
+/// Windows.UI.Xaml.Input.IRightTappedEventHandler (delegate, like `ITappedEventHandler`).
+#[interface("2532a062-f447-4950-9c46-f1e34a2c2238")]
+pub unsafe trait IRightTappedEventHandler: IUnknown {
+    pub fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT;
+}
+
+/// Windows.UI.Xaml.Input.IRightTappedRoutedEventArgs up to Handled.
+#[interface("6834869d-7bd5-4033-b237-172f79abe393")]
+pub unsafe trait IRightTappedRoutedEventArgs: IUnknown {
+    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
+    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
+    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
+    pub fn get_PointerDeviceType(&self, value: *mut i32) -> HRESULT;
+    pub fn get_Handled(&self, value: *mut bool) -> HRESULT;
+    pub fn put_Handled(&self, value: bool) -> HRESULT;
+}
+
+/// Windows.UI.Xaml.Markup.IXamlReaderStatics (activation factory of `XamlReader`).
+#[interface("9891c6bd-534f-4955-b85a-8a8dc0dca602")]
+pub unsafe trait IXamlReaderStatics: IUnknown {
+    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
+    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
+    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
+    /// `xaml` is an HSTRING handle (borrowed for the call).
+    pub fn Load(&self, xaml: *mut c_void, value: *mut *mut c_void) -> HRESULT;
 }
 
 /// Windows.UI.Xaml.Input.ITappedEventHandler (delegate: we implement it, XAML calls `Invoke`).
 #[interface("68d940cc-9ff0-49ce-b141-3f07ec477b97")]
 pub unsafe trait ITappedEventHandler: IUnknown {
     pub fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT;
-}
-
-/// Windows.UI.Xaml.IDependencyObject: QI target, `IToolTipServiceStatics::SetToolTip` takes this pointer.
-#[interface("5c526665-f60e-4912-af59-5fe0680f089d")]
-pub unsafe trait IDependencyObject: IUnknown {
-    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
-    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
-    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
-}
-
-/// Windows.UI.Xaml.Controls.IToolTipServiceStatics (activation factory of `ToolTipService`), up to SetToolTip.
-#[interface("86e649f8-e245-48aa-a8c8-d1073ed76319")]
-pub unsafe trait IToolTipServiceStatics: IUnknown {
-    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
-    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
-    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
-    // get_PlacementProperty, GetPlacement, SetPlacement, get_PlacementTargetProperty, GetPlacementTarget,
-    // SetPlacementTarget, get_ToolTipProperty, GetToolTip
-    pub fn s00(&self) -> HRESULT;
-    pub fn s01(&self) -> HRESULT;
-    pub fn s02(&self) -> HRESULT;
-    pub fn s03(&self) -> HRESULT;
-    pub fn s04(&self) -> HRESULT;
-    pub fn s05(&self) -> HRESULT;
-    pub fn s06(&self) -> HRESULT;
-    pub fn s07(&self) -> HRESULT;
-    /// `value` is an IInspectable (a boxed string).
-    pub fn SetToolTip(&self, element: *mut c_void, value: *mut c_void) -> HRESULT;
 }
 
 /// Windows.UI.Xaml.Controls.IPanel (get_Children first)
@@ -281,6 +278,8 @@ pub unsafe trait IPanel: IUnknown {
     pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
     pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
     pub fn get_Children(&self, value: *mut *mut c_void) -> HRESULT;
+    pub fn get_Background(&self, value: *mut *mut c_void) -> HRESULT;
+    pub fn put_Background(&self, value: *mut c_void) -> HRESULT;
 }
 
 /// `IVector<UIElement>`: the vtable does not depend on T. The IID below is a dummy: instances are only
@@ -297,96 +296,4 @@ pub unsafe trait IUIElementVector: IUnknown {
     pub fn SetAt(&self, index: u32, item: *mut c_void) -> HRESULT;
     pub fn InsertAt(&self, index: u32, item: *mut c_void) -> HRESULT;
     pub fn RemoveAt(&self, index: u32) -> HRESULT;
-}
-
-/// Windows.UI.Xaml.IFrameworkElement up to Margin.
-#[interface("a391d09b-4a99-4b7c-9d8d-6fa5d01f6fbf")]
-pub unsafe trait IFrameworkElement: IUnknown {
-    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
-    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
-    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
-    // Triggers, Resources x2, Tag x2, Language x2, ActualWidth/Height, Width x2, Height x2,
-    // MinWidth x2, MaxWidth x2, MinHeight x2, MaxHeight x2
-    pub fn s00(&self) -> HRESULT;
-    pub fn s01(&self) -> HRESULT;
-    pub fn s02(&self) -> HRESULT;
-    pub fn s03(&self) -> HRESULT;
-    pub fn s04(&self) -> HRESULT;
-    pub fn s05(&self) -> HRESULT;
-    pub fn s06(&self) -> HRESULT;
-    pub fn s07(&self) -> HRESULT;
-    pub fn s08(&self) -> HRESULT;
-    pub fn s09(&self) -> HRESULT;
-    pub fn s10(&self) -> HRESULT;
-    pub fn s11(&self) -> HRESULT;
-    pub fn s12(&self) -> HRESULT;
-    pub fn s13(&self) -> HRESULT;
-    pub fn s14(&self) -> HRESULT;
-    pub fn s15(&self) -> HRESULT;
-    pub fn s16(&self) -> HRESULT;
-    pub fn s17(&self) -> HRESULT;
-    pub fn s18(&self) -> HRESULT;
-    pub fn s19(&self) -> HRESULT;
-    pub fn s20(&self) -> HRESULT;
-    pub fn get_HorizontalAlignment(&self, value: *mut i32) -> HRESULT;
-    pub fn put_HorizontalAlignment(&self, value: i32) -> HRESULT;
-    pub fn get_VerticalAlignment(&self, value: *mut i32) -> HRESULT;
-    pub fn put_VerticalAlignment(&self, value: i32) -> HRESULT;
-    pub fn get_Margin(&self, value: *mut Thickness) -> HRESULT;
-    pub fn put_Margin(&self, value: Thickness) -> HRESULT;
-}
-
-/// VerticalAlignment::Center
-pub const ALIGN_CENTER: i32 = 1;
-
-/// Windows.UI.Xaml.Controls.ITextBlock up to Text.
-#[interface("ae2d9271-3b4a-45fc-8468-f7949548f4d5")]
-pub unsafe trait ITextBlock: IUnknown {
-    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
-    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
-    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
-    pub fn get_FontSize(&self, value: *mut f64) -> HRESULT;
-    pub fn put_FontSize(&self, value: f64) -> HRESULT;
-    // FontFamily, FontWeight, FontStyle, FontStretch, CharacterSpacing (get/put each)
-    pub fn s00(&self) -> HRESULT;
-    pub fn s01(&self) -> HRESULT;
-    pub fn s02(&self) -> HRESULT;
-    pub fn s03(&self) -> HRESULT;
-    pub fn s04(&self) -> HRESULT;
-    pub fn s05(&self) -> HRESULT;
-    pub fn s06(&self) -> HRESULT;
-    pub fn s07(&self) -> HRESULT;
-    pub fn s08(&self) -> HRESULT;
-    pub fn s09(&self) -> HRESULT;
-    pub fn get_Foreground(&self, value: *mut *mut c_void) -> HRESULT;
-    pub fn put_Foreground(&self, value: *mut c_void) -> HRESULT;
-    // TextWrapping, TextTrimming, TextAlignment (get/put each)
-    pub fn s10(&self) -> HRESULT;
-    pub fn s11(&self) -> HRESULT;
-    pub fn s12(&self) -> HRESULT;
-    pub fn s13(&self) -> HRESULT;
-    pub fn s14(&self) -> HRESULT;
-    pub fn s15(&self) -> HRESULT;
-    /// `value` is an HSTRING handle (borrowed for the call).
-    pub fn get_Text(&self, value: *mut *mut c_void) -> HRESULT;
-    pub fn put_Text(&self, value: *mut c_void) -> HRESULT;
-}
-
-/// Windows.UI.Xaml.Controls.ITextBlock2 up to IsColorFontEnabled (false = monochrome emoji).
-#[interface("45206a4c-0a4e-4fbf-aee9-335d5a205f6e")]
-pub unsafe trait ITextBlock2: IUnknown {
-    pub fn GetIids(&self, count: *mut u32, iids: *mut *mut GUID) -> HRESULT;
-    pub fn GetRuntimeClassName(&self, name: *mut *mut c_void) -> HRESULT;
-    pub fn GetTrustLevel(&self, level: *mut i32) -> HRESULT;
-    // SelectionHighlightColor, MaxLines, TextLineBounds, OpticalMarginAlignment (get/put each)
-    pub fn s00(&self) -> HRESULT;
-    pub fn s01(&self) -> HRESULT;
-    pub fn s02(&self) -> HRESULT;
-    pub fn s03(&self) -> HRESULT;
-    pub fn s04(&self) -> HRESULT;
-    pub fn s05(&self) -> HRESULT;
-    pub fn s06(&self) -> HRESULT;
-    pub fn s07(&self) -> HRESULT;
-    pub fn get_IsColorFontEnabled(&self, value: *mut bool) -> HRESULT;
-    pub fn put_IsColorFontEnabled(&self, value: bool) -> HRESULT;
 }

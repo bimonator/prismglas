@@ -173,6 +173,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ID_SETTINGS => open_settings(),
             ID_EXIT => {
                 remove();
+                crate::folders::restore();
                 std::process::exit(0);
             }
             _ => {}

@@ -6,6 +6,7 @@
 //! `--process <exe>` (diagnostics: inject into all processes of that name instead of the taskbar).
 //! `run` also styles the Start menu and the search window (SearchHost, an AppContainer) while `start=on`.
 
+mod folders;
 mod tray;
 
 use std::os::windows::ffi::OsStrExt;
@@ -15,13 +16,11 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use windows::core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR, GUID, w, s};
-use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_HANDLE_OPTIONS, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
+use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_HANDLE_OPTIONS, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE,
+    CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE,
     PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
@@ -33,6 +32,8 @@ const RESTART_WINDOW: Duration = Duration::from_secs(30);
 /// Processes that draw the Start menu and the search panel (injected while `start=on`). SearchHost is an
 /// AppContainer: it needs the ACL grant from `grant_app_packages` and a duplicated starter handle.
 const START_PROCESSES: [&str; 2] = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
+/// The Windows Settings window (injected while `settings=on`).
+const SETTINGS_PROCESS: &str = "SystemSettings.exe";
 /// XAML Diagnostics connection names must be unique per attempt, process-wide.
 static CONN: AtomicU32 = AtomicU32::new(0);
 
@@ -176,15 +177,24 @@ fn run(opts: &Opts) -> Result<(), String> {
     if let Some(name) = &opts.process {
         println!("diagnostics: injecting into every {name} (Ctrl+C to stop), tree -> start-tree.log next to the config");
         let _ = std::fs::remove_file(cfg.with_file_name("start-tree.log"));
-        watch_processes(&dll, &data, std::slice::from_ref(name), &cfg, false);
+        watch_processes(&dll, &data, std::slice::from_ref(name), &cfg, None);
         return Ok(());
     }
 
+    // SAFETY: static name; the handle stays open until the process ends, which frees the name.
+    let first = unsafe { CreateMutexW(None, false, w!("Local\\glasleiste-run")).is_ok() && GetLastError() != ERROR_ALREADY_EXISTS };
+    if !first {
+        return Ok(()); // one starter is enough (the app starts one every time it opens)
+    }
     tray::spawn(opts.config.clone());
+    folders::spawn(&cfg);
     apply_rgb();
     // Hosts always get the explicit config path (an AppContainer cannot rely on %APPDATA%); logs then go next to it.
     let (dll2, data2, cfg2) = (dll.clone(), format!("{me};{trace};0;{}", cfg.display()), cfg.clone());
-    std::thread::spawn(move || watch_processes(&dll2, &data2, &START_PROCESSES.map(String::from), &cfg2, true));
+    // Own thread: Settings is often suspended in the background and must not hold up the Start menu.
+    let (dll3, data3, cfg3) = (dll2.clone(), data2.clone(), cfg2.clone());
+    std::thread::spawn(move || watch_processes(&dll2, &data2, &START_PROCESSES.map(String::from), &cfg2, Some("start")));
+    std::thread::spawn(move || watch_processes(&dll3, &data3, &[SETTINGS_PROCESS.to_string()], &cfg3, Some("settings")));
 
     let mut last_pid = 0u32;
     let mut last_restart: Option<Instant> = None;
@@ -240,22 +250,30 @@ fn grant_app_packages(dir: Option<&Path>, write: bool) {
     }
 }
 
-fn start_enabled(cfg: &Path) -> bool {
+fn enabled(cfg: &Path, key: &str) -> bool {
     std::fs::read_to_string(cfg).is_ok_and(|t| {
         t.lines().any(|l| {
-            l.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("start") && v.trim().eq_ignore_ascii_case("on"))
+            l.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case(key) && v.trim().eq_ignore_ascii_case("on"))
         })
     })
 }
 
 /// Injects into every new process with one of `names`; a restarted host gets a fresh injection.
 /// Polls every 2 s (cheap snapshot) because these hosts start and stop on their own.
-/// `gated`: only while the config says `start=on`.
-fn watch_processes(dll: &Path, data: &str, names: &[String], cfg: &Path, gated: bool) {
+/// `gate`: only while the config says `<gate>=on`.
+fn watch_processes(dll: &Path, data: &str, names: &[String], cfg: &Path, gate: Option<&str>) {
     let mut seen: Vec<u32> = Vec::new();
     let mut failed: Vec<u32> = Vec::new(); // reported once
+    let (mut known, mut wanted): (Vec<u32>, Vec<u32>) = Default::default();
     loop {
-        let pids: Vec<u32> = if gated && !start_enabled(cfg) { Vec::new() } else { names.iter().flat_map(|n| find_pids(n)).collect() };
+        let on = gate.is_none_or(|k| enabled(cfg, k));
+        let all = if on { all_pids() } else { Vec::new() };
+        // Only ids that are new since the last poll need a look at their name.
+        let hit = |p: &u32| exe_name(*p).is_some_and(|e| names.iter().any(|n| n.eq_ignore_ascii_case(&e)));
+        wanted.retain(|p| all.contains(p));
+        wanted.extend(all.iter().filter(|p| !known.contains(p)).filter(|p| hit(p)));
+        let pids = wanted.clone();
+        known = all;
         seen.retain(|p| pids.contains(p));
         failed.retain(|p| pids.contains(p));
         let new: Vec<u32> = pids.into_iter().filter(|p| !seen.contains(p)).collect();
@@ -330,23 +348,14 @@ fn with_starter_handle(data: &str, starter: u32, target: u32) -> Result<String, 
     Ok(f.join(";"))
 }
 
-fn find_pids(name: &str) -> Vec<u32> {
-    let mut out = Vec::new();
-    // SAFETY: snapshot handle is closed before returning; dwSize is set as the API requires.
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
-        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut e).is_ok();
-        while ok {
-            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case(name) {
-                out.push(e.th32ProcessID);
-            }
-            ok = Process32NextW(snap, &mut e).is_ok();
-        }
-        let _ = CloseHandle(snap);
-    }
-    out
+/// All process ids. Much cheaper than a Toolhelp snapshot, which is why `watch_processes` polls with it.
+fn all_pids() -> Vec<u32> {
+    let mut buf = vec![0u32; 4096];
+    let mut bytes = 0;
+    // SAFETY: the size in bytes matches the buffer; `bytes` outlives the call.
+    let ok = unsafe { K32EnumProcesses(buf.as_mut_ptr(), (buf.len() * 4) as u32, &mut bytes) }.as_bool();
+    buf.truncate(if ok { bytes as usize / 4 } else { 0 });
+    buf
 }
 
 fn load_init() -> Result<InitXamlDiag, String> {
@@ -360,16 +369,22 @@ fn load_init() -> Result<InitXamlDiag, String> {
     }
 }
 
-fn is_explorer(pid: u32) -> bool {
+/// File name of the process image; None if the process is gone or protected.
+fn exe_name(pid: u32) -> Option<String> {
     // SAFETY: query-only process handle, closed before returning; buffer length passed correctly.
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
         let _ = CloseHandle(h);
-        ok && String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase().ends_with("\\explorer.exe")
+        let path = ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))?;
+        path.rsplit('\\').next().map(str::to_string)
     }
+}
+
+fn is_explorer(pid: u32) -> bool {
+    exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
 }
 
 /// Bounded retry (2 min), only used while Explorer is not up yet. `not_pid` = the one that just died.

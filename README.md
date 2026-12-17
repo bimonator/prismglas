@@ -2,62 +2,60 @@
 
 **Deutsch** · [English](#english)
 
-Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Glas-Suche**, Akkuanzeige für Headset und Maus und **RGB-Beleuchtung fürs Mainboard**, alles in einem Fenster. Privates Projekt, gebaut mit Rust, wenig Speicher.
+Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Glas-Suche**, **RGB-Beleuchtung fürs Mainboard** und Lüfterkurven, alles in einem Fenster. Privates Projekt, gebaut mit Rust, wenig Speicher.
 
-![Glas-Reiter](docs/img/glass.png)
+![Glas-Reiter](docs/img/glas.png)
 
 ## Was kann das?
 
 | Reiter | Was du einstellst |
 |---|---|
-| **Glas** | Taskleiste, Startmenü und Suche **einzeln**: Original, komplett durchsichtig oder Glas (Acryl). Stärke per Regler, Farbe per Klick. Die dünne Linie oben an der Taskleiste lässt sich ausblenden. |
-| **Akku** | Akkustand von Headset und Maus als Text direkt in der Taskleiste. Mit der Maus drüberfahren zeigt den Gerätenamen, Klick öffnet die Bluetooth-Einstellungen. |
+| **Glas** | Ein Klick für alles (Original, Klar, Glas), oder fein eingestellt: Taskleiste (alle Monitore), Startmenü, Suche und das Fenster Windows-Einstellungen **einzeln**, mit kleinem Bild, was gemeint ist. Beim Datei-Explorer werden Tab- und Adressleiste zu Glas. Zur Wahl steht jeweils: Original, komplett durchsichtig oder Glas (Acryl). Stärke per Regler, Farbe per Klick. Die dünne Linie oben an der Taskleiste lässt sich ausblenden. Das Glas bleibt auch, wenn du in ein anderes Fenster klickst. |
 | **Beleuchtung** | Mainboard-RGB wie im Gigabyte Control Center: Aus, Einfarbig, Atmen, Farbwechsel, Regenbogen. Farbe, Helligkeit und Tempo per Klick. |
-| **Über** | Ordner mit Einstellungen und Logs. |
+| **Lüfter** | BIOS (Standard), Leise, Normal, Volle Leistung oder eigene Kurve pro Lüfter (5 Punkte, nie unter 20 %). Gilt auch bei geschlossenem Fenster. |
+| **Über** | Version, Lizenzen, Ordner mit Einstellungen und Logs. |
 
-![Beleuchtung](docs/img/lighting.png)
-![Akku](docs/img/battery.png)
+![Beleuchtung](docs/img/licht.png)
+![Lüfter](docs/img/fans.png)
 
-Alle Änderungen gelten **sofort**, ohne „Speichern". Ein Klick auf **DE / EN** unten links wechselt die Sprache.
+Alle Änderungen gelten **sofort**, ohne „Speichern". Ein Klick auf **DE / EN** oben rechts wechselt die Sprache.
 
-## Einrichten (Schritt für Schritt)
+## Installieren
 
-Du brauchst: Windows 11, [Rust](https://rustup.rs) (Toolchain `x86_64-pc-windows-gnu` mit MinGW) und Git.
+1. **`Prismglas-Setup.exe`** doppelklicken und bestätigen. Fertig, das Glas ist sofort da und startet ab jetzt mit Windows.
+   Windows warnt eventuell („Der Computer wurde durch Windows geschützt"), weil die Datei nicht signiert ist: *Weitere Informationen* → *Trotzdem ausführen*.
+2. **Öffnen:** über das Startmenü („Prismglas") oder per Doppelklick auf das blaue Glas-Symbol im Infobereich der Taskleiste.
+3. **Beleuchtung und Lüfter** richtest du bei Bedarf in der App mit je einem Knopf ein. Die Lüftersteuerung braucht den kostenlosen Treiber [PawnIO](https://pawnio.eu) und fragt einmal nach Administratorrechten.
 
-1. **Bauen**
-   ```powershell
-   cargo build --release --target-dir target
-   ```
-2. **Installieren** (kopiert alles nach `%LOCALAPPDATA%\glasleiste\bin` und trägt den Autostart ein)
-   ```powershell
-   .\target\release\glasleiste.exe install
-   ```
-3. **Beleuchtungsmotor laden** (OpenRGB, mit Prüfsumme; nur nötig für RGB)
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\get-openrgb.ps1
-   ```
-4. **Starten** (oder einfach neu anmelden)
-   ```powershell
-   conhost.exe --headless "$env:LOCALAPPDATA\glasleiste\bin\glasleiste.exe" run
-   ```
-5. **Öffnen:** Doppelklick auf das blaue Glas-Symbol im Infobereich der Taskleiste (zuerst unter dem Pfeil „Ausgeblendete Symbole", einmal herausziehen). Rechtsklick: Einstellungen / Beenden.
+**Aktualisieren:** neues Setup ausführen, Einstellungen bleiben. **Entfernen:** Einstellungen → Apps → Prismglas.
 
-> Beim **ersten Mal** nach dem Installieren Explorer neu starten (Task-Manager → Windows-Explorer → Neu starten), damit die Glas-Datei geladen wird.
+## Verbrauch
+
+Gemessen am 17.12.2026 (Windows 11, i5-12400F), 60 Sekunden im Leerlauf. RAM = privater Speicher, CPU = Anteil eines Kerns.
+
+| Teil | Läuft | RAM | CPU |
+|---|---|---|---|
+| Glas (Starter) | immer | 2,0 MB | 0,1 % |
+| Akkuanzeige | immer | 3,9 MB | 0,05 % |
+| Lüfterdienst | nur wenn eingerichtet | 7,5 MB | 0,03 % |
+| **Zusammen im Hintergrund** | | **13,4 MB** | **unter 0,2 %** |
+| Fenster *Prismglas* | nur solange es offen ist | 77 MB | 0,05 % |
+
+Die Messwerte der CPU sind so klein, dass sie von Messung zu Messung schwanken. Der Starter lag vorher bei etwa 0,8 %: Er durchsucht jetzt nicht mehr alle 2 Sekunden die komplette Prozessliste. Das Beleuchtungsprogramm läuft nur, während du etwas einstellst; dauerhaft im Infobereich wären das noch einmal 31 MB und 0,5 %. Andere Einzelprogramme wurden nicht gemessen. Die kleine DLL im Explorer ist in der Tabelle nicht enthalten (Datei: 0,4 MB).
 
 ## Wie funktioniert das?
 
-- **Glas:** Ein kleiner Starter (`glasleiste`, ca. 7 MB) hängt eine winzige DLL in die Windows-Oberfläche (Explorer, Startmenü, Suche) und tauscht dort den Hintergrund-Pinsel gegen Acryl oder durchsichtig. Das Fenster *Prismglas* ist nur die Einstellung dafür und kann zu bleiben.
-- **Beleuchtung:** Prismglas startet bei Bedarf **OpenRGB unsichtbar** im Hintergrund und steuert darüber das Board (getestet: Gigabyte B760 GAMING X DDR4). Beim Anmelden wendet der Starter deinen gespeicherten Zustand einmal an.
-- **Akku:** Das Programm [WirelessBattery](#credits) liefert die Werte in die Datei `battery.txt`, die Glasleiste zeigt sie als Text in der Taskleiste.
+- **Glas:** Ein kleiner Starter (`glasleiste`) hängt eine winzige DLL in die Windows-Oberfläche (Explorer, Startmenü, Suche) und tauscht dort den Hintergrund-Pinsel gegen Acryl oder durchsichtig. Das Fenster *Prismglas* ist nur die Einstellung dafür und kann zu bleiben.
+- **Beleuchtung:** Läuft unsichtbar im Hintergrund, nur solange du etwas einstellst (getestet: Gigabyte B760 GAMING X DDR4). Beim Anmelden wendet der Starter deinen gespeicherten Zustand einmal an.
+- **Lüfter:** Ein kleiner Windows-Dienst regelt die Lüfter nach der CPU-Temperatur. Ab 90 °C laufen alle mit 100 %. Fehlt die Temperatur, bleibt ein Lüfter stehen oder wird der Dienst beendet, übernimmt wieder das BIOS. Unterstützt werden Boards mit ITE-Chip (getestet: IT8689E).
 
 ## Wenn etwas nicht klappt
 
 | Problem | Lösung |
 |---|---|
-| Taskleiste bleibt normal | Läuft der Starter? (Tray-Symbol da?) Explorer einmal neu starten. In `%LOCALAPPDATA%\glasleiste\tap.log` steht, was passiert ist. |
-| Beleuchtung „nicht verfügbar" | Schritt 3 (OpenRGB laden) vergessen? Ordner `%LOCALAPPDATA%\prismglas\openrgb` muss `OpenRGB.exe` enthalten. |
-| Alles zurück auf Original | In der App überall **Aus (Original)** wählen, oder im Tray **Beenden**. Beides stellt Windows wieder her. |
-| Deinstallieren | `glasleiste.exe uninstall` und den Ordner `%LOCALAPPDATA%\glasleiste` löschen. |
+| Taskleiste bleibt normal | Prismglas öffnen, das startet auch das Glas. Hilft das nicht, steht in `%LOCALAPPDATA%\glasleiste\tap.log`, was passiert ist. |
+| Beleuchtung fehlt | Im Reiter Beleuchtung auf **Beleuchtung einrichten** klicken. |
+| Alles zurück auf Original | Oben im Reiter Glas auf **Original** klicken, oder im Tray **Beenden**. |
 
 ## Grenzen
 
@@ -70,59 +68,60 @@ Du brauchst: Windows 11, [Rust](https://rustup.rs) (Toolchain `x86_64-pc-windows
 
 # English
 
-A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search**, battery readout for headset and mouse, and **motherboard RGB lighting**, all in one window. Private project, written in Rust, tiny memory footprint.
+A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search**, **motherboard RGB lighting** and fan curves, all in one window. Private project, written in Rust, tiny memory footprint.
 
-![Glass tab](docs/img/glass-en.png)
+![Glass tab](docs/img/glas-en.png)
 
 ## Features
 
 | Tab | What you set |
 |---|---|
-| **Glass** | Taskbar, Start menu and search **separately**: original, fully see-through, or glass (acrylic). Strength slider, one-click colors. The thin line on top of the taskbar can be hidden. |
-| **Battery** | Headset and mouse battery as text inside the taskbar. Hover shows the device name, click opens the Bluetooth settings. |
+| **Glass** | One click for everything (original, clear, glass), or in detail: taskbar (all monitors), Start menu, search and the Windows Settings window **separately**, each with a small picture of what it is. File Explorer gets a glass tab strip and address bar. Choose between: original, fully see-through, or glass (acrylic). Strength slider, one-click colors. The thin line on top of the taskbar can be hidden. The glass stays when you click into another window. |
 | **Lighting** | Motherboard RGB, simple like Gigabyte Control Center: off, static, breathing, color cycle, rainbow. Color, brightness and speed in a click. |
-| **About** | Folders with settings and logs. |
+| **Fans** | BIOS (default), Quiet, Normal, Full power or a custom curve per fan (5 points, never below 20 %). Keeps working with the window closed. |
+| **About** | Version, licences, folders with settings and logs. |
 
-Everything applies **instantly**, there is no "Save" button. Use **DE / EN** at the bottom left to switch language.
+![Lighting](docs/img/licht.png)
+![Fans](docs/img/fans.png)
 
-## Setup (step by step)
+Everything applies **instantly**, there is no "Save" button. Use **DE / EN** at the top right to switch language.
 
-You need: Windows 11, [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gnu` with MinGW) and Git.
+## Install
 
-1. **Build**
-   ```powershell
-   cargo build --release --target-dir target
-   ```
-2. **Install** (copies everything to `%LOCALAPPDATA%\glasleiste\bin` and sets autostart)
-   ```powershell
-   .\target\release\glasleiste.exe install
-   ```
-3. **Get the lighting engine** (OpenRGB, checksum-verified; only needed for RGB)
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\get-openrgb.ps1
-   ```
-4. **Start** (or just sign in again)
-   ```powershell
-   conhost.exe --headless "$env:LOCALAPPDATA\glasleiste\bin\glasleiste.exe" run
-   ```
-5. **Open:** double-click the blue glass icon in the taskbar tray (first it sits under "Show hidden icons"; drag it out once). Right-click: Settings / Exit.
+1. Double-click **`Prismglas-Setup.exe`** and confirm. Done: the glass is there at once and starts with Windows from now on.
+   Windows may warn ("Windows protected your PC") because the file is not signed: *More info* → *Run anyway*.
+2. **Open** it from the Start menu ("Prismglas") or with a double-click on the blue glass icon in the taskbar tray.
+3. **Lighting and fans** are set up in the app with one button each, if you want them. Fan control needs the free driver [PawnIO](https://pawnio.eu) and asks for administrator rights once.
 
-> The **first time** after installing, restart Explorer (Task Manager → Windows Explorer → Restart) so the glass DLL gets loaded.
+**Update:** run the new setup, your settings stay. **Remove:** Settings → Apps → Prismglas.
+
+## Footprint
+
+Measured on 2026-12-17 (Windows 11, i5-12400F), 60 seconds idle. RAM = private memory, CPU = share of one core.
+
+| Part | Runs | RAM | CPU |
+|---|---|---|---|
+| Glass (starter) | always | 2.0 MB | 0.1 % |
+| Battery readout | always | 3.9 MB | 0.05 % |
+| Fan service | only if set up | 7.5 MB | 0.03 % |
+| **Background total** | | **13.4 MB** | **below 0.2 %** |
+| *Prismglas* window | only while open | 77 MB | 0.05 % |
+
+The CPU values are so small that they vary from run to run. The starter used about 0.8 % before: it no longer walks the whole process list every 2 seconds. The lighting program only runs while you change something; left in the tray it would add 31 MB and 0.5 %. Other single-purpose tools were not measured. The small DLL inside Explorer is not in the table (file: 0.4 MB).
 
 ## How it works
 
-- **Glass:** A small starter (`glasleiste`, about 7 MB) loads a tiny DLL into the Windows shell (Explorer, Start menu, search) and swaps the background brush for acrylic or transparent. The *Prismglas* window is only the settings UI and can stay closed.
-- **Lighting:** Prismglas launches **OpenRGB invisibly** in the background when needed and drives the board through it (tested: Gigabyte B760 GAMING X DDR4). At sign-in the starter applies your saved state once.
-- **Battery:** The [WirelessBattery](#credits) program writes the values to `battery.txt`; Glasleiste draws them as text in the taskbar.
+- **Glass:** A small starter (`glasleiste`) loads a tiny DLL into the Windows shell (Explorer, Start menu, search) and swaps the background brush for acrylic or transparent. The *Prismglas* window is only the settings UI and can stay closed.
+- **Lighting:** Works invisibly in the background, only while you change something (tested: Gigabyte B760 GAMING X DDR4). At sign-in the starter applies your saved state once.
+- **Fans:** A small Windows service drives the fans by CPU temperature. From 90 °C all run at 100 %. If the temperature is missing, a fan stops or the service ends, the BIOS takes over again. Boards with an ITE chip are supported (tested: IT8689E).
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Taskbar stays normal | Is the starter running (tray icon visible)? Restart Explorer once. `%LOCALAPPDATA%\glasleiste\tap.log` tells what happened. |
-| Lighting "not available" | Did you skip step 3? `%LOCALAPPDATA%\prismglas\openrgb` must contain `OpenRGB.exe`. |
-| Back to stock Windows | Pick **Off (original)** everywhere in the app, or choose **Exit** in the tray. Both restore Windows. |
-| Uninstall | `glasleiste.exe uninstall` and delete `%LOCALAPPDATA%\glasleiste`. |
+| Taskbar stays normal | Open Prismglas, that starts the glass too. If that does not help, `%LOCALAPPDATA%\glasleiste\tap.log` tells what happened. |
+| No lighting | Click **Set up lighting** in the Lighting tab. |
+| Back to stock Windows | Click **Original** at the top of the Glass tab, or choose **Exit** in the tray. |
 
 ## Limits
 
@@ -131,10 +130,15 @@ You need: Windows 11, [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gn
 - Addressable headers (D_LED, 5 V, 3-pin) only light up once the LED count is set under Lighting (default 30). Effects use the board's hardware modes (solid, breathing, color cycle); "Rainbow" there is a color cycle of all LEDs at once. A true moving rainbow would need a software animation that only runs while Prismglas is open (not built).
 - For private use on your own PC only.
 
+## Build it yourself
+
+You need [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gnu` with MinGW). `scripts\get-pawnio-modules.ps1` fetches the fan modules once (SHA256-checked), then `scripts\build-setup.ps1` writes `dist\Prismglas-Setup.exe`. The battery fork is expected next to the repository (`-Battery <folder>`).
+
 ## Credits
 
-- [OpenRGB](https://openrgb.org) (GPL-2.0) runs as a separate program and is downloaded by `scripts/get-openrgb.ps1`; it is not part of this repository.
+- Lighting engine: [OpenRGB](https://openrgb.org) (GPL-2.0), an unmodified separate program that the app downloads on request; it is not part of this repository.
+- Battery readout: fork of [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0); the setup contains its source code and the licence, plus the unmodified [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0).
+- Fan access: [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1).
 - Glass idea inspired by TranslucentTB; no code was copied.
-- Battery values come from a patched fork of *Wireless Device Battery Monitor*.
 - Built with [egui](https://github.com/emilk/egui) and the Rust `windows` crate.
 - UI design rules after the *unslop* skill by Damir Sokolovsky ([heydamir.design/unslop](https://heydamir.design/unslop), CC BY 4.0).

@@ -7,7 +7,11 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Mesh, Painter,
     Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui,
 };
+use crate::fans::{curve_percent, drag_point, Curve, MIN_PCT, T_MAX, T_MIN};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::Arc;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_NCACTIVATE, WNDPROC};
 
 /// The one accent: blue near iOS #0A84FF, darkened so white text on it reaches 4.5:1.
 pub const ACCENT: Color32 = Color32::from_rgb(0, 114, 230);
@@ -37,11 +41,22 @@ pub fn bg(acrylic: bool) -> Color32 {
     }
 }
 
+static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// Windows turns the glass of a window off without the focus, so the frame always counts as active.
+unsafe extern "system" fn stay_active(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let w = if msg == WM_NCACTIVATE { WPARAM(1) } else { w };
+    // SAFETY: the value is the window procedure SetWindowLongPtrW returned; 0 (message before the store) is None, then the default one runs.
+    unsafe {
+        let old = std::mem::transmute::<isize, WNDPROC>(ORIGINAL_PROC.load(Relaxed));
+        if old.is_some() { CallWindowProcW(old, h, msg, w, l) } else { DefWindowProcW(h, msg, w, l) }
+    }
+}
+
 /// Windows 11: acrylic (fallback Mica) behind the transparent window, dark title bar, round corners.
 /// False = no backdrop (older Windows): the caller paints a solid dark surface instead.
 pub fn enable_backdrop(cc: &eframe::CreationContext<'_>) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::Controls::MARGINS;
     let Ok(h) = cc.window_handle() else { return false };
@@ -58,6 +73,8 @@ pub fn enable_backdrop(cc: &eframe::CreationContext<'_>) -> bool {
         let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         // SAFETY: same live window; m is a plain struct that outlives the call.
         let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &m) };
+        // SAFETY: called on the thread that owns the window; `stay_active` has the WNDPROC signature and forwards everything.
+        ORIGINAL_PROC.store(unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, stay_active as *const () as isize) }, Relaxed);
     }
     ok
 }
@@ -231,15 +248,6 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     resp
 }
 
-/// Label on the left, switch on the right (fills the row).
-pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| toggle(ui, on).changed()).inner
-    })
-    .inner
-}
-
 /// Switch with its label to the left of it, for use inside a right-to-left layout (right edge of a row).
 pub fn toggle_end(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     let ch = toggle(ui, on).changed();
@@ -384,4 +392,69 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     paint(p, r);
     focus_ring(p, &resp, rect, rad);
     resp
+}
+
+/// Fan curve plot: x = temperature 20..100 C, y = fan 0..100 %, five points. `edit` = points can be dragged
+/// (mouse, or arrow keys while focused); otherwise the curve is shown grey. `live` = current temperature marker.
+/// True if the curve changed.
+pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>) -> bool {
+    let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
+    let plot = Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(24.0, 24.0));
+    let span = f32::from(T_MAX - T_MIN);
+    let to_pos = |t: f32, pct: f32| pos2(plot.left() + plot.width() * (t - f32::from(T_MIN)) / span, plot.bottom() - plot.height() * pct / 100.0);
+    let before = *c;
+    let mut focus = None;
+    if edit {
+        for i in 0..5 {
+            let r = Rect::from_center_size(to_pos(f32::from(c[i].0), f32::from(c[i].1)), vec2(24.0, 24.0));
+            let resp = ui.interact(r, base.id.with(i), Sense::click_and_drag());
+            hand(ui, &resp);
+            if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+                let (t, pct) = (f32::from(T_MIN) + (pos.x - plot.left()) / plot.width() * span, (plot.bottom() - pos.y) / plot.height() * 100.0);
+                drag_point(c, i, t, pct);
+            }
+            if resp.has_focus() {
+                ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+                let key = |k| i32::from(ui.input(|s| s.key_pressed(k)));
+                let (dt, dp) = (key(egui::Key::ArrowRight) - key(egui::Key::ArrowLeft), key(egui::Key::ArrowUp) - key(egui::Key::ArrowDown));
+                if dt != 0 || dp != 0 {
+                    drag_point(c, i, f32::from(c[i].0) + dt as f32, f32::from(c[i].1) + dp as f32);
+                }
+                focus = Some(i);
+            }
+        }
+    }
+    let p = ui.painter_at(rect);
+    p.rect_filled(Rect::from_min_max(pos2(plot.left(), to_pos(0.0, f32::from(MIN_PCT)).y), plot.right_bottom()), 0, w(8)); // below the minimum: never written
+    let font = FontId::proportional(11.0);
+    for t in (T_MIN..=T_MAX).step_by(20) {
+        let x = to_pos(f32::from(t), 0.0).x;
+        p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, w(14)));
+        p.text(pos2(x, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{t} °C"), font.clone(), TEXT3);
+    }
+    for pct in (0..=100).step_by(25) {
+        let y = to_pos(0.0, pct as f32).y;
+        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, w(14)));
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{pct} %"), font.clone(), TEXT3);
+    }
+    let col = if edit { ACCENT } else { w(90) };
+    let mut line = vec![to_pos(f32::from(T_MIN), f32::from(c[0].1))];
+    line.extend(c.iter().map(|q| to_pos(f32::from(q.0), f32::from(q.1))));
+    line.push(to_pos(f32::from(T_MAX), f32::from(c[4].1)));
+    p.add(Shape::line(line, Stroke::new(2.0, col)));
+    if let Some(t) = live {
+        let t = t.clamp(f32::from(T_MIN), f32::from(T_MAX));
+        let at = to_pos(t, f32::from(curve_percent(c, t)));
+        p.line_segment([pos2(at.x, plot.top()), pos2(at.x, plot.bottom())], Stroke::new(1.0, w(30)));
+        p.circle_filled(at, 4.0, TEXT);
+    }
+    for (i, q) in c.iter().enumerate() {
+        let at = to_pos(f32::from(q.0), f32::from(q.1));
+        p.circle_filled(at, 5.0, col);
+        p.circle_stroke(at, 5.0, Stroke::new(1.0, w(60)));
+        if focus == Some(i) {
+            p.circle_stroke(at, 9.0, Stroke::new(2.0, TEXT));
+        }
+    }
+    *c != before
 }

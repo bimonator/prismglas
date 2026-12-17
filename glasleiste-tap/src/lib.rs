@@ -25,18 +25,16 @@ use windows::Win32::Storage::FileSystem::{
     FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME,
     FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, IClassFactory, IClassFactory_Impl, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenEventW, OpenProcess, SetEvent, Sleep, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::System::WinRT::{RoActivateInstance, RoGetActivationFactory};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::Foundation::PropertyValue;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_APP};
 use windows::System::{DispatcherQueue, DispatcherQueueHandler};
 
-use battery::Battery;
 use config::{Config, Mode};
 use ifaces::*;
 use log::{log, trace};
@@ -58,7 +56,13 @@ const SEARCH_LAYERS: [&str; 3] = ["LayerBorder", "AccentLayerBorder", "TaskbarSe
 /// Panel in the tray area that gets the battery text as first child.
 const TRAY_GRID_TYPE: &str = "Windows.UI.Xaml.Controls.StackPanel";
 const TRAY_GRID_NAME: &str = "SystemTrayFrameGrid";
-/// Held while at least one battery TextBlock is in the tree; the old widget hides its overlay then.
+/// Settings window (SystemSettings): the Grid that fills it, title bar included. No background of its own (Mica is behind it).
+const SETTINGS_GRID: &str = "RootPageGrid";
+const GRID_TYPE: &str = "Windows.UI.Xaml.Controls.Grid";
+/// Window class of WirelessBattery.exe and its "readout clicked" message (WM_WIDGET_CLICK): opens its menu at the cursor.
+const BATTERY_WND: PCWSTR = w!("WirelessBatteryWnd");
+const BATTERY_CLICK: u32 = WM_APP + 3;
+/// Held while at least one battery readout is in the tree; the old widget hides its overlay then.
 const EMBEDDED_MUTEX: &str = "Local\\glasleiste-battery-embedded";
 
 static CONFIG: Mutex<Config> = Mutex::new(Config::DEFAULT);
@@ -74,9 +78,9 @@ static TREE: Mutex<BTreeMap<InstanceHandle, (InstanceHandle, Anchor)>> = Mutex::
 /// Diagnostic mode: log every Add event to start-tree.log.
 static TRACE: AtomicBool = AtomicBool::new(false);
 static STARTED: Mutex<(bool, bool)> = Mutex::new((false, false));
-/// Battery text + tooltip (see battery.rs); empty text = nothing to show.
-static BATTERY: Mutex<Battery> = Mutex::new(Battery::EMPTY);
-/// (battery TextBlocks currently in a tree, raw handle of the `EMBEDDED_MUTEX`, 0 = none)
+/// Battery readout as XAML (see battery.rs); empty = nothing to show.
+static BATTERY: Mutex<String> = Mutex::new(String::new());
+/// (battery readouts currently in a tree, raw handle of the `EMBEDDED_MUTEX`, 0 = none)
 static EMBEDDED: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
 thread_local! {
@@ -102,12 +106,14 @@ enum Kind {
     Taskbar,
     Start,
     Search,
+    Settings,
 }
 
-/// Taskbar: Rectangle (`Fill`). Start menu: Border (`Background`).
+/// Taskbar: Rectangle (`Fill`). Start menu/search: Border (`Background`). Settings: Grid (`Background`).
 enum Target {
     Shape(IShape),
     Border(IBorder),
+    Panel(IPanel),
 }
 
 impl Target {
@@ -118,6 +124,7 @@ impl Target {
             match self {
                 Target::Shape(s) => s.get_Fill(&mut p).ok()?,
                 Target::Border(b) => b.get_Background(&mut p).ok()?,
+                Target::Panel(g) => g.get_Background(&mut p).ok()?,
             }
             Ok(if p.is_null() { None } else { Some(IBrush::from_raw(p)) })
         }
@@ -130,6 +137,7 @@ impl Target {
             match self {
                 Target::Shape(s) => s.put_Fill(brush).ok(),
                 Target::Border(b) => b.put_Background(brush).ok(),
+                Target::Panel(g) => g.put_Background(brush).ok(),
             }
         }
     }
@@ -138,10 +146,7 @@ impl Target {
 struct Background {
     handle: InstanceHandle,
     target: Target,
-    /// Start menu or search element: only styled while the config says `start=on`.
-    start: bool,
-    /// Search element (implies `start`): uses the search look instead of the Start menu look.
-    search: bool,
+    kind: Kind,
     /// Start menu tint layer: cleared instead of replaced by the acrylic brush.
     overlay: bool,
     /// Taskbar top line (`BackgroundStroke`): only hidden, never replaced by glass.
@@ -150,54 +155,74 @@ struct Background {
     applied: bool,
 }
 
-/// A `SystemTrayFrameGrid` plus our battery TextBlock (created on first use, kept while the panel lives).
+/// A `SystemTrayFrameGrid` plus our battery readout (created on first use, kept while the panel lives).
 struct TrayPanel {
     handle: InstanceHandle,
     children: IUIElementVector,
     block: Option<Block>,
     inserted: bool,
-    shown: Battery,
+    shown: String,
 }
 
-/// The TextBlock with its Tapped registration; dropping it unregisters the handler.
+/// The readout (a XAML Button) with its event registrations; dropping it unregisters the handlers.
 struct Block {
-    tb: ITextBlock,
     ui: IUIElement,
-    dep: IDependencyObject,
-    /// EventRegistrationToken of `add_Tapped` (None = click not available).
+    /// EventRegistrationTokens (None = that click is not available).
     tapped: Option<i64>,
+    right: Option<i64>,
 }
 
 impl Drop for Block {
     fn drop(&mut self) {
-        if let Some(t) = self.tapped.take() {
-            // SAFETY: `t` came from `add_Tapped` on this very element and is removed exactly once.
-            let _ = unsafe { self.ui.remove_Tapped(t) };
+        // SAFETY: the tokens came from `add_*` on this very element and are removed exactly once.
+        unsafe {
+            if let Some(t) = self.tapped.take() {
+                let _ = self.ui.remove_Tapped(t);
+            }
+            if let Some(t) = self.right.take() {
+                let _ = self.ui.remove_RightTapped(t);
+            }
         }
     }
 }
 
-/// Click on the battery text: open the Bluetooth/devices settings.
+/// Click on the readout: WirelessBattery.exe opens its menu, as with its own overlay. Posted, so Explorer never waits.
+fn open_battery_menu() {
+    // SAFETY: plain Win32 calls with a static class name and a valid out pointer.
+    unsafe {
+        let Ok(h) = FindWindowW(BATTERY_WND, PCWSTR::null()) else { return log("WirelessBattery window not found") };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let _ = AllowSetForegroundWindow(pid); // otherwise its menu would not close on a click elsewhere
+        if let Err(e) = PostMessageW(Some(h), BATTERY_CLICK, WPARAM(0), LPARAM(0)) {
+            log(&format!("battery click failed: {e}"));
+        }
+    }
+}
+
 #[implement(ITappedEventHandler)]
 struct TapHandler;
 
 impl ITappedEventHandler_Impl for TapHandler_Impl {
     unsafe fn Invoke(&self, _sender: *mut c_void, _args: *mut c_void) -> HRESULT {
         guard("tapped", E_FAIL, || {
-            // Never block the Explorer UI thread: ShellExecute runs on its own short-lived thread.
-            spawn("glasleiste-open", || {
-                // SAFETY: plain Win32 calls with static strings; COM is initialised for this thread only.
-                unsafe {
-                    let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-                    let r = ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), None, None, SW_SHOWNORMAL);
-                    if r.0 as usize <= 32 {
-                        log(&format!("ShellExecute ms-settings:bluetooth failed: {}", r.0 as usize));
-                    }
-                    if com {
-                        CoUninitialize();
-                    }
-                }
-            });
+            open_battery_menu();
+            S_OK
+        })
+    }
+}
+
+#[implement(IRightTappedEventHandler)]
+struct RightTapHandler;
+
+impl IRightTappedEventHandler_Impl for RightTapHandler_Impl {
+    unsafe fn Invoke(&self, _sender: *mut c_void, args: *mut c_void) -> HRESULT {
+        guard("right tapped", E_FAIL, || {
+            // SAFETY: `args` is the event's IRightTappedRoutedEventArgs, borrowed for this call.
+            if let Some(a) = unsafe { IRightTappedRoutedEventArgs::from_raw_borrowed(&args) } {
+                let _ = unsafe { a.put_Handled(true) }; // no taskbar menu on top of ours
+            }
+            open_battery_menu();
             S_OK
         })
     }
@@ -211,7 +236,7 @@ impl Drop for TrayPanel {
     }
 }
 
-/// Count battery TextBlocks in the tree and hold the named mutex while there is one.
+/// Count battery readouts in the tree and hold the named mutex while there is one.
 fn embedded_add() {
     let mut e = lock(&EMBEDDED);
     e.0 += 1;
@@ -244,6 +269,9 @@ unsafe impl<T> Send for SendBox<T> {}
 impl<T> SendBox<T> {
     fn into_inner(self) -> T {
         self.0
+    }
+    fn get(&self) -> &T {
+        &self.0
     }
 }
 
@@ -558,10 +586,10 @@ fn apply_all(cfg: &Config) {
     });
 }
 
-/// Battery text on every tray panel of this thread: shown while `battery=on`, styled and the text is not empty.
+/// Battery text on every tray panel of this thread: shown while `battery=on` and there is something to show.
 fn battery_all(cfg: &Config) {
     let bat = lock(&BATTERY).clone();
-    let show = cfg.battery && cfg.mode != Mode::Default && !bat.text.is_empty();
+    let show = cfg.battery && !bat.is_empty();
     PANELS.with(|p| match p.try_borrow_mut() {
         Ok(mut list) => {
             for panel in list.iter_mut() {
@@ -574,87 +602,69 @@ fn battery_all(cfg: &Config) {
     });
 }
 
-/// `Some(battery)` = show it (first child), `None` = remove it again.
-fn apply_battery(p: &mut TrayPanel, bat: Option<&Battery>) -> Result<()> {
-    let Some(bat) = bat else {
-        if let (true, Some(b)) = (p.inserted, &p.block) {
-            let (mut index, mut found) = (0u32, false);
-            // SAFETY: `b.ui` is a live UIElement pointer, out slots are valid.
-            unsafe {
-                p.children.IndexOf(b.ui.as_raw(), &mut index, &mut found).ok()?;
-                if found {
-                    p.children.RemoveAt(index).ok()?;
-                }
-            }
+/// `Some(xaml)` = show it (first child), `None` = remove it again.
+fn apply_battery(p: &mut TrayPanel, xaml: Option<&String>) -> Result<()> {
+    // Where the current readout sits (None = not in the panel).
+    let mut at = None;
+    if let (true, Some(b)) = (p.inserted, &p.block) {
+        let (mut index, mut found) = (0u32, false);
+        // SAFETY: `b.ui` is a live UIElement pointer, out slots are valid.
+        unsafe { p.children.IndexOf(b.ui.as_raw(), &mut index, &mut found).ok()? };
+        at = found.then_some(index);
+    }
+    let Some(xaml) = xaml else {
+        if let Some(i) = at {
+            // SAFETY: index just returned by IndexOf on this thread.
+            unsafe { p.children.RemoveAt(i).ok()? };
+        }
+        if p.inserted {
             p.inserted = false;
             embedded_sub();
         }
+        p.block = None;
         return Ok(());
     };
-    if p.block.is_none() {
-        p.block = Some(make_block()?);
+    if at.is_some() && p.shown == *xaml {
+        return Ok(());
     }
-    let Some(b) = &p.block else { return Ok(()) };
-    if p.shown.text != bat.text {
-        let h = HSTRING::from(bat.text.as_str());
-        // SAFETY: `h` is a valid HSTRING that outlives the call (the callee copies it).
-        unsafe { b.tb.put_Text(std::mem::transmute_copy(&h)).ok()? };
-        p.shown.text.clone_from(&bat.text);
-    }
-    if p.shown.tip != bat.tip {
-        // A failed tooltip must not hide the text.
-        match set_tooltip(&b.dep, &bat.tip) {
-            Ok(()) => p.shown.tip.clone_from(&bat.tip),
-            Err(e) => log(&format!("tooltip failed: {e}")),
+    let new = make_block(xaml)?;
+    // SAFETY: `new.ui` is a live UIElement pointer; the vector AddRefs it. Replacing in place = no gap, no flicker.
+    unsafe {
+        match at {
+            Some(i) => p.children.SetAt(i, new.ui.as_raw()).ok()?,
+            None => p.children.InsertAt(0, new.ui.as_raw()).ok()?,
         }
     }
+    p.block = Some(new);
+    p.shown.clone_from(xaml);
     if !p.inserted {
-        // SAFETY: `b.ui` is a live UIElement pointer; the vector AddRefs it.
-        unsafe { p.children.InsertAt(0, b.ui.as_raw()).ok()? };
         p.inserted = true;
         embedded_add();
     }
     Ok(())
 }
 
-/// Native XAML tooltip: `ToolTipService.SetToolTip(element, boxed string)`.
-fn set_tooltip(dep: &IDependencyObject, tip: &str) -> Result<()> {
-    // SAFETY: the factory and the boxed string are live for the call; `dep` is a live DependencyObject pointer.
-    unsafe {
-        let svc: IToolTipServiceStatics = RoGetActivationFactory(&HSTRING::from("Windows.UI.Xaml.Controls.ToolTipService"))?;
-        let boxed = PropertyValue::CreateString(&HSTRING::from(tip))?;
-        svc.SetToolTip(dep.as_raw(), boxed.as_raw()).ok()
-    }
-}
-
-/// White 13 pt text, vertically centered, 8 px right margin, monochrome emoji.
-fn make_block() -> Result<Block> {
-    // SAFETY: RoActivateInstance on system classes; interface methods called on the objects it returned.
-    unsafe {
-        let obj = RoActivateInstance(&HSTRING::from("Windows.UI.Xaml.Controls.TextBlock"))?;
-        let tb: ITextBlock = obj.cast()?;
-        tb.put_FontSize(13.0).ok()?;
-        let white = RoActivateInstance(&HSTRING::from("Windows.UI.Xaml.Media.SolidColorBrush"))?;
-        white.cast::<ISolidColorBrush>()?.put_Color(Color { a: 255, r: 255, g: 255, b: 255 }).ok()?;
-        tb.put_Foreground(white.cast::<IBrush>()?.as_raw()).ok()?;
-        let fe: IFrameworkElement = obj.cast()?;
-        fe.put_VerticalAlignment(ALIGN_CENTER).ok()?;
-        fe.put_Margin(Thickness { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }).ok()?;
-        // Optional: without it the emoji simply stay colored.
-        if let Ok(tb2) = obj.cast::<ITextBlock2>() {
-            let _ = tb2.put_IsColorFontEnabled(false);
+fn make_block(xaml: &str) -> Result<Block> {
+    let mut out: *mut c_void = null_mut();
+    let h = HSTRING::from(xaml);
+    // SAFETY: `h` is a valid HSTRING that outlives the call; a successful Load returns an owned IInspectable we adopt.
+    let ui: IUIElement = unsafe {
+        let reader: IXamlReaderStatics = RoGetActivationFactory(&HSTRING::from("Windows.UI.Xaml.Markup.XamlReader"))?;
+        reader.Load(std::mem::transmute_copy(&h), &mut out).ok()?;
+        if out.is_null() {
+            return Err(E_POINTER.into());
         }
-        let ui: IUIElement = obj.cast()?;
-        let mut tapped = None;
-        let handler: ITappedEventHandler = TapHandler.into();
-        let mut token = 0i64;
-        // The click is optional: without it the text is still shown.
-        match ui.add_Tapped(handler.as_raw(), &mut token).ok() {
-            Ok(()) => tapped = Some(token),
-            Err(e) => log(&format!("add_Tapped failed: {e}")),
-        }
-        Ok(Block { tb, dep: obj.cast()?, ui, tapped })
+        IInspectable::from_raw(out).cast()?
+    };
+    let (tap, right): (ITappedEventHandler, IRightTappedEventHandler) = (TapHandler.into(), RightTapHandler.into());
+    let (mut t1, mut t2) = (0i64, 0i64);
+    // Clicks are optional: without them the readout is still shown.
+    // SAFETY: live element and handlers (the element AddRefs them), valid token slots.
+    let (r1, r2) = unsafe { (ui.add_Tapped(tap.as_raw(), &mut t1), ui.add_RightTapped(right.as_raw(), &mut t2)) };
+    if r1.is_err() || r2.is_err() {
+        log(&format!("battery clicks: {r1:?} {r2:?}"));
     }
+    Ok(Block { ui, tapped: r1.is_ok().then_some(t1), right: r2.is_ok().then_some(t2) })
 }
 
 fn restore(bg: &mut Background) -> Result<()> {
@@ -678,17 +688,16 @@ fn apply(bg: &mut Background, cfg: &Config) -> Result<()> {
                 return Ok(());
             }
         }
-        bg.target.put(make_brush(&Config { mode: Mode::Clear, ..*cfg })?.as_raw())?;
+        bg.target.put(make_brush(&Config { mode: Mode::Clear, ..*cfg }, bg.kind)?.as_raw())?;
         bg.applied = true;
         return Ok(());
     }
     // Each element kind has its own effective mode/tint (see `Config::*_look`).
-    let (mode, tint) = if bg.search {
-        cfg.search_look()
-    } else if bg.start {
-        cfg.start_look()
-    } else {
-        cfg.taskbar_look()
+    let (mode, tint) = match bg.kind {
+        Kind::Search => cfg.search_look(),
+        Kind::Start => cfg.start_look(),
+        Kind::Taskbar => cfg.taskbar_look(),
+        Kind::Settings => cfg.settings_look(),
     };
     let mode = if bg.overlay && mode != Mode::Default { Mode::Clear } else { mode };
     let cfg = &Config { mode, tint, ..*cfg };
@@ -698,24 +707,27 @@ fn apply(bg: &mut Background, cfg: &Config) -> Result<()> {
     if !bg.applied {
         // Capture lazily: the property can still be null when the element is first seen.
         bg.original = bg.target.get().inspect_err(|e| log(&format!("step get original: {e}")))?;
-        if bg.original.is_none() {
+        if bg.original.is_none() && bg.kind != Kind::Settings {
             log("fill still null, not touching it yet");
             return Ok(());
         }
     }
-    let brush = make_brush(cfg)?;
+    let brush = make_brush(cfg, bg.kind)?;
     log("brush made, applying");
     bg.target.put(brush.as_raw()).inspect_err(|e| log(&format!("step put brush: {e}")))?;
     bg.applied = true;
     Ok(())
 }
 
-fn make_brush(cfg: &Config) -> Result<IBrush> {
-    let [r, g, b, a] = cfg.tint;
+fn make_brush(cfg: &Config, kind: Kind) -> Result<IBrush> {
+    // Settings sits on opaque Mica: only acrylic that samples the desktop can look through, so `clear` = no tint there.
+    let settings = kind == Kind::Settings;
+    let clear = cfg.mode == Mode::Clear;
+    let [r, g, b, a] = if clear { [0; 4] } else { cfg.tint };
     let color = Color { a, r, g, b };
     // SAFETY: RoActivateInstance on a system class; interface methods called on the objects it returned.
     unsafe {
-        if cfg.mode == Mode::Clear {
+        if clear && !settings {
             let obj = RoActivateInstance(&HSTRING::from("Windows.UI.Xaml.Media.SolidColorBrush"))?;
             obj.cast::<ISolidColorBrush>()?.put_Color(Color { a: 0, r: 0, g: 0, b: 0 }).ok()?;
             obj.cast()
@@ -729,7 +741,7 @@ fn make_brush(cfg: &Config) -> Result<IBrush> {
                 drop(IInspectable::from_raw(inner)); // we only need the outer object
             }
             let acrylic = IAcrylicBrush::from_raw(out);
-            acrylic.put_BackgroundSource(ACRYLIC_BACKDROP).ok().inspect_err(|e| log(&format!("step put_BackgroundSource: {e}")))?;
+            acrylic.put_BackgroundSource(if settings { ACRYLIC_HOST_BACKDROP } else { ACRYLIC_BACKDROP }).ok().inspect_err(|e| log(&format!("step put_BackgroundSource: {e}")))?;
             acrylic.put_TintColor(color).ok().inspect_err(|e| log(&format!("step put_TintColor: {e}")))?;
             acrylic.cast().inspect_err(|e| log(&format!("step cast brush: {e}")))
         }
@@ -778,11 +790,9 @@ impl Watcher_Impl {
                 lock(&TREE).insert(el.handle, (rel.parent, anchor));
                 if ty == RECTANGLE_TYPE && (name == "BackgroundFill" || name == "BackgroundStroke") {
                     if in_tree(rel.parent, Anchor::Taskbar) {
-                        if let Err(e) = self.register(el.handle, &name, Kind::Taskbar, false, name == "BackgroundStroke") {
-                            log(&format!("register {name} {} failed: {e}", el.handle));
-                        }
+                        register_taskbar(&self.diag, el.handle, &name);
                     } else {
-                        log(&format!("{name} {} outside a TaskbarFrame, ignored", el.handle));
+                        self.retry_taskbar(el.handle, name);
                     }
                 } else if ty == TRAY_GRID_TYPE && name == TRAY_GRID_NAME {
                     if in_tree(rel.parent, Anchor::Taskbar) {
@@ -793,15 +803,19 @@ impl Watcher_Impl {
                         log(&format!("{name} {} outside a TaskbarFrame, ignored", el.handle));
                     }
                 } else if ty == BORDER_TYPE && (name == START_BORDER || name == START_OVERLAY) {
-                    if let Err(e) = self.register(el.handle, &name, Kind::Start, name == START_OVERLAY, false) {
+                    if let Err(e) = register(&self.diag, el.handle, &name, Kind::Start, name == START_OVERLAY, false) {
                         log(&format!("register start {name} {} failed: {e}", el.handle));
                     }
                 } else if ty == BORDER_TYPE
                     && (SEARCH_GLASS.contains(&name.as_str()) || SEARCH_LAYERS.contains(&name.as_str()))
                     && in_tree(rel.parent, Anchor::Search)
                 {
-                    if let Err(e) = self.register(el.handle, &name, Kind::Search, SEARCH_LAYERS.contains(&name.as_str()), false) {
+                    if let Err(e) = register(&self.diag, el.handle, &name, Kind::Search, SEARCH_LAYERS.contains(&name.as_str()), false) {
                         log(&format!("register search {name} {} failed: {e}", el.handle));
+                    }
+                } else if ty == GRID_TYPE && name == SETTINGS_GRID {
+                    if let Err(e) = register(&self.diag, el.handle, &name, Kind::Settings, false, false) {
+                        log(&format!("register settings {name} {} failed: {e}", el.handle));
                     }
                 }
             }
@@ -847,7 +861,7 @@ impl Watcher_Impl {
         PANELS.with(|p| match p.try_borrow_mut() {
             Ok(mut list) => {
                 list.retain(|x| x.handle != handle);
-                list.push(TrayPanel { handle, children, block: None, inserted: false, shown: Battery::EMPTY });
+                list.push(TrayPanel { handle, children, block: None, inserted: false, shown: String::new() });
             }
             Err(_) => log("register panel skipped: panels busy"),
         });
@@ -865,38 +879,67 @@ impl Watcher_Impl {
         Ok(())
     }
 
-    /// Runs on the UI thread that owns the rectangle.
-    fn register(&self, handle: InstanceHandle, name: &str, kind: Kind, overlay: bool, stroke: bool) -> Result<()> {
-        let (start, search) = (kind != Kind::Taskbar, kind == Kind::Search);
-        // SearchHost replays the Add events each time the window is shown: keep the first record (it holds the original brush).
-        if BGS.with(|b| b.try_borrow().is_ok_and(|l| l.iter().any(|x| x.handle == handle))) {
-            return Ok(());
-        }
-        let mut p: *mut c_void = null_mut();
-        // SAFETY: valid out slot; on success we own the returned IInspectable reference.
-        let obj = unsafe {
-            self.diag.GetIInspectableFromHandle(handle, &mut p).ok()?;
-            IInspectable::from_raw(p)
-        };
-        let target = if start { Target::Border(obj.cast()?) } else { Target::Shape(obj.cast()?) };
-        let original = target.get()?;
-        let class = original.as_ref().and_then(|b| b.cast::<IInspectable>().ok()?.GetRuntimeClassName().ok());
-        log(&format!("found {} {name} {handle}, original brush: {class:?}", if start { "start background" } else if stroke { "taskbar BackgroundStroke" } else { "taskbar BackgroundFill" }));
-
-        ensure_queue()?;
-        let mut bg = Background { handle, target, start, search, overlay, stroke, original, applied: false };
-        if ACTIVE.load(SeqCst) {
-            let cfg = *lock(&CONFIG);
-            if let Err(e) = apply(&mut bg, &cfg) {
-                log(&format!("initial apply failed: {e}"));
-            }
-        }
-        BGS.with(|b| match b.try_borrow_mut() {
-            Ok(mut list) => list.push(bg),
-            Err(_) => log("register skipped: backgrounds busy"),
+    /// A taskbar created later (second monitor connected or woken up) reports its background before its parents:
+    /// look again once the current layout pass is through and the whole branch is known.
+    fn retry_taskbar(&self, handle: InstanceHandle, name: String) {
+        let diag = SendBox(self.diag.clone());
+        let handler = DispatcherQueueHandler::new(move || {
+            guard("retry", (), || {
+                let parent = lock(&TREE).get(&handle).map(|t| t.0);
+                if parent.is_some_and(|p| in_tree(p, Anchor::Taskbar)) {
+                    register_taskbar(diag.get(), handle, &name);
+                } else {
+                    log(&format!("{name} {handle} outside a TaskbarFrame, ignored"));
+                }
+            });
+            Ok(())
         });
-        Ok(())
+        if let Err(e) = DispatcherQueue::GetForCurrentThread().and_then(|q| q.TryEnqueue(&handler)) {
+            log(&format!("TryEnqueue failed (retry): {e}"));
+        }
     }
+}
+
+fn register_taskbar(diag: &IXamlDiagnostics, handle: InstanceHandle, name: &str) {
+    if let Err(e) = register(diag, handle, name, Kind::Taskbar, false, name == "BackgroundStroke") {
+        log(&format!("register {name} {handle} failed: {e}"));
+    }
+}
+
+/// Runs on the UI thread that owns the element.
+fn register(diag: &IXamlDiagnostics, handle: InstanceHandle, name: &str, kind: Kind, overlay: bool, stroke: bool) -> Result<()> {
+    // SearchHost replays the Add events each time the window is shown: keep the first record (it holds the original brush).
+    if BGS.with(|b| b.try_borrow().is_ok_and(|l| l.iter().any(|x| x.handle == handle))) {
+        return Ok(());
+    }
+    let mut p: *mut c_void = null_mut();
+    // SAFETY: valid out slot; on success we own the returned IInspectable reference.
+    let obj = unsafe {
+        diag.GetIInspectableFromHandle(handle, &mut p).ok()?;
+        IInspectable::from_raw(p)
+    };
+    let target = match kind {
+        Kind::Taskbar => Target::Shape(obj.cast()?),
+        Kind::Start | Kind::Search => Target::Border(obj.cast()?),
+        Kind::Settings => Target::Panel(obj.cast()?),
+    };
+    let original = target.get()?;
+    let class = original.as_ref().and_then(|b| b.cast::<IInspectable>().ok()?.GetRuntimeClassName().ok());
+    log(&format!("found {} {name} {handle}, original brush: {class:?}", if kind == Kind::Taskbar { "taskbar" } else { "host background" }));
+
+    ensure_queue()?;
+    let mut bg = Background { handle, target, kind, overlay, stroke, original, applied: false };
+    if ACTIVE.load(SeqCst) {
+        let cfg = *lock(&CONFIG);
+        if let Err(e) = apply(&mut bg, &cfg) {
+            log(&format!("initial apply failed: {e}"));
+        }
+    }
+    BGS.with(|b| match b.try_borrow_mut() {
+        Ok(mut list) => list.push(bg),
+        Err(_) => log("register skipped: backgrounds busy"),
+    });
+    Ok(())
 }
 
 /// Remember this UI thread's dispatcher queue for later broadcasts.

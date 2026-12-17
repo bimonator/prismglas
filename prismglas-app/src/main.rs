@@ -2,12 +2,15 @@
 //! (OpenRGB through `prismglas-rgb`). Lives only while the window is open.
 //!   prismglas.exe                       the window
 //!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log)
-//! Options: `--config <path>`, `--rgb-config <path>`, `--openrgb-dir <dir>`, `--tab glas|akku|licht|ueber`,
+//! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab glas|licht|fans|ueber`,
 //! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
 #![windows_subsystem = "windows"]
 
 mod app;
 mod config;
+mod fans;
+mod fansvc;
+mod lightsetup;
 mod rgbwork;
 mod ui;
 
@@ -20,12 +23,21 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegrou
 
 const TITLE: &str = "Prismglas";
 
+/// The glass needs its starter in the tray. It ends itself if one is already running, so no check here.
+fn start_glass() {
+    use std::{os::windows::process::CommandExt, process::{Command, Stdio}};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(me) = std::env::current_exe() else { return };
+    let _ = Command::new(me.with_file_name("glasleiste.exe")).arg("run").creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
 #[derive(Default)]
 struct Args {
     apply: bool,
     demo: bool,
     config: Option<PathBuf>,
     rgb: Option<PathBuf>,
+    fans: Option<PathBuf>,
     openrgb: Option<PathBuf>,
     tab: Option<Tab>,
     lang: Option<Lang>,
@@ -43,6 +55,7 @@ fn parse_args(args: &[String]) -> Args {
             "--test-instance" => a.test_instance = true,
             "--config" => a.config = it.next().map(PathBuf::from),
             "--rgb-config" => a.rgb = it.next().map(PathBuf::from),
+            "--fan-config" => a.fans = it.next().map(PathBuf::from),
             "--openrgb-dir" => a.openrgb = it.next().map(PathBuf::from),
             "--tab" => a.tab = it.next().and_then(|t| Tab::parse(t)),
             "--lang" => a.lang = it.next().and_then(|l| (l == "en").then_some(Lang::En).or((l == "de").then_some(Lang::De))),
@@ -63,6 +76,7 @@ fn paths(a: &Args) -> Paths {
     Paths {
         config: a.config.clone().unwrap_or_else(|| roaming.join("glasleiste").join("config.txt")),
         lang: rgb.with_file_name("app.txt"),
+        fans: a.fans.clone().unwrap_or_else(|| roaming.join("prismglas").join("fans.json")),
         rgb,
         openrgb: a.openrgb.clone().unwrap_or_else(|| local.join("openrgb")),
         logs: local,
@@ -109,13 +123,18 @@ fn main() {
         }
         m
     };
+    if !a.demo && !a.test_instance && a.config.is_none() {
+        start_glass();
+    }
 
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_transparent(true) // acrylic shows through (see ui::enable_backdrop)
             .with_inner_size([940.0, 700.0])
-            .with_min_inner_size([880.0, 540.0])
+            .with_min_inner_size([760.0, 560.0])
+            .with_maximized(false) // nothing is persisted (no eframe persistence feature): every start is the small window
+            .with_fullscreen(false)
             .with_icon(eframe::egui::IconData { rgba: app::icon_rgba(64), width: 64, height: 64 }),
         ..Default::default()
     };

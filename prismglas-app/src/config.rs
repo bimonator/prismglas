@@ -54,18 +54,65 @@ pub struct Glass {
     pub taskbar: Layer,
     pub start: Layer,
     pub search: Layer,
+    pub settings: Layer,
     /// Main switch for Start menu + search (`start=`).
     pub start_on: bool,
     /// No `search_*` keys: the search looks like the Start menu.
     pub search_follows: bool,
+    /// No `settings_*` keys: the Settings window looks like the Start menu.
+    pub settings_follows: bool,
+    /// Switch for the Windows Settings window (`settings=`).
+    pub settings_on: bool,
+    /// File Explorer windows: glass tab strip and address bar (`explorer=`), no own look.
+    pub explorer_on: bool,
     pub line: bool,
+    /// `battery=` is not shown in the GUI; the value is only kept (missing = on).
     pub battery: bool,
 }
 
 impl Default for Glass {
     fn default() -> Self {
         let l = Layer::default();
-        Glass { taskbar: l, start: l, search: l, start_on: false, search_follows: true, line: false, battery: true }
+        Glass { taskbar: l, start: l, search: l, settings: l, start_on: false, search_follows: true, settings_follows: true, settings_on: false, explorer_on: false, line: false, battery: true }
+    }
+}
+
+/// "Everything at once": one choice for taskbar, Start menu (with search), Settings window and File Explorer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Original,
+    Clear,
+    Glass,
+}
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::Original, Look::Clear, Look::Glass];
+
+    pub fn apply(self, g: &mut Glass) {
+        let acrylic = |pct: u8| Layer { mode: Mode::Acrylic, rgb: [0, 0, 0], alpha: pct_to_alpha(pct) };
+        let (taskbar, rest, on) = match self {
+            Look::Original => (Layer::default(), Layer::default(), false),
+            Look::Clear => (Layer { mode: Mode::Clear, ..Layer::default() }, acrylic(30), true),
+            Look::Glass => (acrylic(60), acrylic(60), true),
+        };
+        g.taskbar = taskbar;
+        (g.start, g.search, g.settings) = (rest, rest, rest);
+        (g.search_follows, g.settings_follows) = (true, true);
+        (g.start_on, g.settings_on, g.explorer_on) = (on, on, on);
+    }
+
+    /// The look the current values add up to; `None` = mixed. Surfaces that are switched off do not count.
+    pub fn detect(g: &Glass) -> Option<Look> {
+        let eq = |a: &Layer, b: &Layer| a.mode == b.mode && (matches!(a.mode, Mode::Default | Mode::Clear) || (a.rgb, a.alpha) == (b.rgb, b.alpha));
+        let (search, settings) = (if g.search_follows { g.start } else { g.search }, if g.settings_follows { g.start } else { g.settings });
+        Look::ALL.into_iter().find(|l| {
+            let mut t = *g;
+            l.apply(&mut t);
+            (g.start_on, g.settings_on, g.explorer_on) == (t.start_on, t.settings_on, t.explorer_on)
+                && eq(&g.taskbar, &t.taskbar)
+                && (!g.start_on || (eq(&g.start, &t.start) && eq(&search, &t.search)))
+                && (!g.settings_on || eq(&settings, &t.settings))
+        })
     }
 }
 
@@ -96,13 +143,15 @@ fn kv(raw: &str) -> Option<(String, &str)> {
     (!k.is_empty()).then(|| (k.to_ascii_lowercase(), v.trim()))
 }
 
-const MANAGED: [&str; 9] =
-    ["mode", "tint", "start", "line", "battery", "start_mode", "start_tint", "search_mode", "search_tint"];
+const MANAGED: [&str; 13] = [
+    "mode", "tint", "start", "line", "battery", "start_mode", "start_tint", "search_mode", "search_tint", "settings", "settings_mode", "settings_tint", "explorer",
+];
 
 impl Glass {
     pub fn parse(text: &str) -> Glass {
         let mut g = Glass::default();
         let (mut start_mode, mut start_tint, mut search_mode, mut search_tint) = (None, None, None, None);
+        let (mut settings_mode, mut settings_tint) = (None, None);
         for raw in text.lines() {
             let Some((k, v)) = kv(raw) else { continue };
             match k.as_str() {
@@ -115,6 +164,10 @@ impl Glass {
                 "start" => g.start_on = on_off(v).unwrap_or(g.start_on),
                 "line" => g.line = on_off(v).unwrap_or(g.line),
                 "battery" => g.battery = on_off(v).unwrap_or(g.battery),
+                "settings" => g.settings_on = on_off(v).unwrap_or(g.settings_on),
+                "explorer" => g.explorer_on = on_off(v).unwrap_or(g.explorer_on),
+                "settings_mode" => settings_mode = Mode::parse(v).or(settings_mode),
+                "settings_tint" => settings_tint = parse_tint(v).or(settings_tint),
                 "start_mode" => start_mode = Mode::parse(v).or(start_mode),
                 "start_tint" => start_tint = parse_tint(v).or(start_tint),
                 "search_mode" => search_mode = Mode::parse(v).or(search_mode),
@@ -131,6 +184,8 @@ impl Glass {
         g.start = layer(g.taskbar, start_mode, start_tint);
         g.search = layer(g.start, search_mode, search_tint);
         g.search_follows = search_mode.is_none() && search_tint.is_none();
+        g.settings = layer(g.start, settings_mode, settings_tint);
+        g.settings_follows = settings_mode.is_none() && settings_tint.is_none();
         g
     }
 
@@ -139,7 +194,8 @@ impl Glass {
         let tint = |l: &Layer| format!("{:02X}{:02X}{:02X}{:02X}", l.rgb[0], l.rgb[1], l.rgb[2], l.alpha);
         let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
         let s = (!self.search_follows).then_some(&self.search);
-        let want: [Option<String>; 9] = [
+        let t = (!self.settings_follows).then_some(&self.settings);
+        let want: [Option<String>; 13] = [
             Some(self.taskbar.mode.name().into()),
             Some(tint(&self.taskbar)),
             Some(onoff(self.start_on)),
@@ -149,8 +205,12 @@ impl Glass {
             Some(tint(&self.start)),
             s.map(|l| l.mode.name().into()),
             s.map(tint),
+            Some(onoff(self.settings_on)),
+            t.map(|l| l.mode.name().into()),
+            t.map(tint),
+            Some(onoff(self.explorer_on)),
         ];
-        let mut done = [false; 9];
+        let mut done = [false; 13];
         let mut out: Vec<String> = Vec::new();
         for raw in old.lines() {
             match kv(raw).and_then(|(k, _)| MANAGED.iter().position(|m| *m == k)) {
@@ -262,31 +322,7 @@ impl Default for RgbState {
     }
 }
 
-/// Value of `"key"` in a flat JSON object (string or bare token). Tolerant: None if absent or broken.
-fn json_get(text: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{key}\"");
-    let rest = text[text.find(&pat)? + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
-    if let Some(s) = rest.strip_prefix('"') {
-        let (mut out, mut esc) = (String::new(), false);
-        for c in s.chars() {
-            match (esc, c) {
-                (true, 'n') => out.push('\n'),
-                (true, c) => out.push(c),
-                (false, '\\') => {}
-                (false, '"') => return Some(out),
-                (false, c) => out.push(c),
-            }
-            esc = !esc && c == '\\';
-        }
-        None
-    } else {
-        Some(rest.split([',', '}', '\n']).next()?.trim().to_string())
-    }
-}
-
-fn json_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
-}
+pub(crate) use prismglas_fan::state::{json_get, json_str};
 
 impl RgbState {
     pub fn parse(text: &str) -> RgbState {
@@ -404,6 +440,8 @@ mod tests {
         save_glass(&p, &g).unwrap();
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(t.starts_with("# mine\nmode=acrylic\nblur=2.5\nfoo = bar\nstart=on\n# end\n"), "{t}");
+        assert!(t.contains("battery=on\n"), "{t}"); // missing = on
+        assert!(t.contains("settings=off\n") && !t.contains("settings_"), "{t}");
         assert!(t.contains("search_mode=clear\n") && t.contains("search_tint=01020304\n"), "{t}");
         assert_eq!(t.matches("mode=").count(), 3, "{t}"); // mode, start_mode, search_mode
         assert_eq!(load_glass(&p), g);
@@ -417,11 +455,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_keys_and_battery_kept() {
+        let g = Glass::parse("start_mode=clear\nbattery=off\nsettings=on\n");
+        assert!(g.settings_on && g.settings_follows && !g.battery);
+        assert_eq!(g.settings, g.start);
+        let g = Glass::parse("battery=off\nstart_tint=11223344\nsettings_mode=acrylic\nsettings_tint=AABBCCDD\n");
+        assert_eq!((g.settings.mode, g.settings.rgb, g.settings.alpha, g.settings_follows), (Mode::Acrylic, [0xAA, 0xBB, 0xCC], 0xDD, false));
+        let t = g.render("battery=off\n");
+        assert!(t.starts_with("battery=off\n") && t.contains("settings=off\n") && t.contains("settings_mode=acrylic\nsettings_tint=AABBCCDD\n"), "{t}");
+        assert_eq!(Glass::parse(&t), g);
+        let d = Glass::parse("");
+        assert!(d.battery && !d.settings_on && !d.explorer_on);
+        assert!(Glass::parse("explorer=on").render("").contains("explorer=on\n"));
+    }
+
+    #[test]
     fn missing_and_broken_files() {
         assert_eq!(load_glass(&tmp("missing")), Glass::default());
         let g = Glass::parse("\u{feff}garbage\nmode=glass\ntint=12\nstart=maybe\n=\n\0\0\nstart_mode=zzz\nmode=clear\n");
         assert_eq!(g.taskbar.mode, Mode::Clear);
-        assert_eq!((g.taskbar.alpha, g.start_on, g.battery, g.search_follows), (0x80, false, true, true));
+        assert_eq!((g.taskbar.alpha, g.start_on, g.search_follows), (0x80, false, true));
         let p = tmp("binary");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, [0xff, 0xfe, 0x00, 0x80]).unwrap();
@@ -468,5 +521,38 @@ mod tests {
         assert_eq!(by_name.resolve(&devs), Some(7));
         assert_eq!(RgbState { device_index: 5, ..RgbState::default() }.resolve(&devs), Some(5));
         assert_eq!(RgbState { device_index: 9, ..RgbState::default() }.resolve(&devs), None);
+    }
+
+    #[test]
+    fn looks_apply_detect_and_survive_the_file() {
+        assert_eq!(Look::detect(&Glass::default()), Some(Look::Original), "a fresh install is Original");
+        for look in Look::ALL {
+            let mut g = Glass { line: true, ..Glass::default() };
+            look.apply(&mut g);
+            assert_eq!(Look::detect(&g), Some(look));
+            let back = Glass::parse(&g.render(""));
+            assert_eq!(Look::detect(&back), Some(look), "after save and load: {look:?}");
+            assert!(back.line, "other settings stay");
+        }
+        let mut g = Glass::default();
+        Look::Glass.apply(&mut g);
+        assert_eq!((g.taskbar.mode, g.taskbar.alpha, g.start_on, g.settings_on, g.explorer_on), (Mode::Acrylic, pct_to_alpha(60), true, true, true));
+        assert_eq!(g.start.rgb, [0, 0, 0]);
+        Look::Clear.apply(&mut g);
+        assert_eq!((g.taskbar.mode, g.start.mode), (Mode::Clear, Mode::Acrylic));
+        // mixed values: nothing selected
+        let mut m = g;
+        m.taskbar.mode = Mode::Acrylic;
+        assert_eq!(Look::detect(&m), None);
+        let mut m = g;
+        m.start.alpha = 10;
+        assert_eq!(Look::detect(&m), None);
+        let mut m = g;
+        m.explorer_on = false;
+        assert_eq!(Look::detect(&m), None);
+        // a switched-off surface does not count
+        Look::Original.apply(&mut g);
+        g.start.mode = Mode::Acrylic;
+        assert_eq!(Look::detect(&g), Some(Look::Original));
     }
 }

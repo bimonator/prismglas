@@ -29,13 +29,17 @@ pub struct Config {
     pub start: bool,
     /// `line=on`: keep the thin line on top of the taskbar (`BackgroundStroke`). Default off = hidden.
     pub line: bool,
-    /// `battery=off`: no battery text in the taskbar (default on; needs `battery.txt`, see battery.rs).
+    /// `battery=on`: battery text in the taskbar (default off; needs `battery.txt`, see battery.rs).
     pub battery: bool,
     /// Optional per-element overrides (`start_mode`, `start_tint`, `search_mode`, `search_tint`); see `start_look`/`search_look`.
     pub start_mode: Option<Mode>,
     pub start_tint: Option<[u8; 4]>,
     pub search_mode: Option<Mode>,
     pub search_tint: Option<[u8; 4]>,
+    /// `settings=on`: the Windows Settings window gets a glass background (default off); see `settings_look`.
+    pub settings: bool,
+    pub settings_mode: Option<Mode>,
+    pub settings_tint: Option<[u8; 4]>,
 }
 
 fn parse_mode(v: &str) -> Option<Mode> {
@@ -55,11 +59,14 @@ impl Config {
         blur: None,
         start: false,
         line: false,
-        battery: true,
+        battery: false,
         start_mode: None,
         start_tint: None,
         search_mode: None,
         search_tint: None,
+        settings: false,
+        settings_mode: None,
+        settings_tint: None,
     };
 
     /// Effective (mode, tint) of the taskbar.
@@ -84,6 +91,15 @@ impl Config {
         (self.search_mode.unwrap_or(mode), self.search_tint.unwrap_or(tint))
     }
 
+    /// Effective look of the Settings window: own switch, each missing key follows `start_*`, then `mode`/`tint`.
+    pub fn settings_look(&self) -> (Mode, [u8; 4]) {
+        let tint = self.settings_tint.or(self.start_tint).unwrap_or(self.tint);
+        if !self.settings {
+            return (Mode::Default, tint);
+        }
+        (self.settings_mode.or(self.start_mode).unwrap_or(self.mode), tint)
+    }
+
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut cfg = Config::DEFAULT;
         for (i, raw) in text.lines().enumerate() {
@@ -95,19 +111,21 @@ impl Config {
             let (key, value) = line.split_once('=').ok_or_else(|| err("expected key=value"))?;
             let value = value.trim();
             match key.trim().to_ascii_lowercase().as_str() {
-                k @ ("mode" | "start_mode" | "search_mode") => {
+                k @ ("mode" | "start_mode" | "search_mode" | "settings_mode") => {
                     let m = parse_mode(value).ok_or_else(|| err(&format!("{k} must be acrylic|blur|clear|default")))?;
                     match k {
                         "mode" => cfg.mode = m,
                         "start_mode" => cfg.start_mode = Some(m),
+                        "settings_mode" => cfg.settings_mode = Some(m),
                         _ => cfg.search_mode = Some(m),
                     }
                 }
-                k @ ("tint" | "start_tint" | "search_tint") => {
+                k @ ("tint" | "start_tint" | "search_tint" | "settings_tint") => {
                     let t = parse_tint(value).ok_or_else(|| err(&format!("{k} must be RRGGBBAA hex")))?;
                     match k {
                         "tint" => cfg.tint = t,
                         "start_tint" => cfg.start_tint = Some(t),
+                        "settings_tint" => cfg.settings_tint = Some(t),
                         _ => cfg.search_tint = Some(t),
                     }
                 }
@@ -123,6 +141,19 @@ impl Config {
                         "on" => true,
                         "off" => false,
                         _ => return Err(err("start must be on|off")),
+                    }
+                }
+                "settings" => {
+                    cfg.settings = match value.to_ascii_lowercase().as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(err("settings must be on|off")),
+                    }
+                }
+                // Used by the starter only (File Explorer windows), checked here so a typo is logged.
+                "explorer" => {
+                    if !["on", "off"].contains(&value.to_ascii_lowercase().as_str()) {
+                        return Err(err("explorer must be on|off"));
                     }
                 }
                 "line" => {
@@ -194,10 +225,11 @@ mod tests {
         assert_eq!(c.mode, Mode::Acrylic);
         assert_eq!(c.tint, [0x11, 0x22, 0x33, 0x44]);
         assert_eq!(c.blur, Some(2.5));
-        assert!(!c.start && !c.line && c.battery);
+        assert!(!c.start && !c.line && !c.battery);
         assert!(!Config::parse("battery = OFF").unwrap().battery);
         assert!(Config::parse("battery=on").unwrap().battery);
         assert!(Config::parse("line = ON").unwrap().line);
+        assert_eq!(Config::parse("explorer=on").unwrap(), Config::DEFAULT);
         assert!(!Config::parse("line=off").unwrap().line);
         assert!(Config::parse("start = ON").unwrap().start);
         assert!(!Config::parse("start=off").unwrap().start);
@@ -206,7 +238,7 @@ mod tests {
 
     #[test]
     fn broken() {
-        for bad in ["mode=glass", "tint=123", "tint=gggggggg", "blur=-1", "blur=x", "start=yes", "start=", "line=yes", "line=", "battery=1", "battery=", "nonsense", "foo=1", "start_mode=glass", "start_mode=", "search_mode=x", "start_tint=123", "search_tint=gggggggg"] {
+        for bad in ["mode=glass", "tint=123", "tint=gggggggg", "blur=-1", "blur=x", "start=yes", "start=", "line=yes", "line=", "battery=1", "battery=", "nonsense", "foo=1", "start_mode=glass", "start_mode=", "search_mode=x", "start_tint=123", "search_tint=gggggggg", "settings=1", "explorer=1", "settings_mode=x", "settings_tint=12"] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
     }
@@ -234,6 +266,10 @@ mod tests {
         let c = t("mode=acrylic\nstart=on\nstart_mode=clear\nsearch_mode=default");
         assert_eq!(c.search_look().0, Mode::Default);
         assert_eq!(c.start_look().0, Mode::Clear);
+        // Settings window: own switch, independent of `start`, falls back to the Start menu keys.
+        let c = t("mode=clear\nstart=off\nstart_mode=acrylic\nstart_tint=44444444\nsettings=on");
+        assert_eq!(c.settings_look(), (Mode::Acrylic, [0x44; 4]));
+        assert_eq!(t("mode=acrylic\nsettings_mode=acrylic").settings_look().0, Mode::Default);
         // Taskbar default does not stop the Start menu from being styled.
         let c = t("start=on\nstart_mode=acrylic");
         assert_eq!((c.taskbar_look().0, c.start_look().0, c.search_look().0), (Mode::Default, Mode::Acrylic, Mode::Acrylic));

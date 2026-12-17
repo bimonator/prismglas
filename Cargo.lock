@@ -1442,8 +1442,24 @@ name = "prismglas-app"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "prismglas-fan",
  "prismglas-rgb",
  "raw-window-handle",
+ "windows",
+]
+
+[[package]]
+name = "prismglas-fan"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "prismglas-fansvc"
+version = "0.1.0"
+dependencies = [
+ "prismglas-fan",
  "windows",
 ]
 

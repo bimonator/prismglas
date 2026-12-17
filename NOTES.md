@@ -8,7 +8,7 @@ Acrylic taskbar on Windows 11 (XAML taskbar) via XAML Diagnostics.
   Exports `DllGetClassObject`, `DllCanUnloadNow` (always S_FALSE). `TapSite` (IObjectWithSite) ->
   `Watcher` (IVisualTreeServiceCallback2).
 - `glasleiste` (exe): `run` (inject + re-inject after Explorer restarts), `restore` (writes `mode=default`).
-- Config: `%APPDATA%\glasleiste\config.txt` (`mode=acrylic|blur|clear|default`, `tint=RRGGBBAA`, `blur=<n>`, `start=on|off`, `line=on|off`, `battery=on|off`).
+- Config: `%APPDATA%\glasleiste\config.txt` (`mode=acrylic|blur|clear|default`, `tint=RRGGBBAA`, `blur=<n>`, `start=on|off`, `line=on|off`, `battery=on|off`, `settings=on|off`, `explorer=on|off`; battery default off).
   Created with defaults by `run` if missing. Missing file / `mode=default` = original taskbar.
 - Log: `%LOCALAPPDATA%\glasleiste\tap.log` (DLL side; Start menu/search hosts: next to the config, see "Search window"). Starter messages go to stderr/stdout.
 
@@ -84,36 +84,41 @@ menu "Einstellungen" starts `prismglas.exe` (fallback `glasleiste-settings.exe`;
 `process::exit` (DLL restores the taskbar). Settings app is single-instance (`Local\GlasleisteSettings` mutex,
 raises the existing window). `glasleiste tray-test` shows only the tray icon (no injection).
 
-## Battery text in the taskbar (`battery=on|off`, default on)
-Real XAML `TextBlock` as child 0 of every `SystemTrayFrameGrid` (StackPanel under a TaskbarFrame), so it
-slides with the taskbar (auto-hide) and sits on the glass. Data file `%APPDATA%\glasleiste\battery.txt`
-(next to the config; written by WirelessBattery.exe, atomic via rename):
-```
-headset=50,name=PRO X Wireless Gaming Headset
-mouse=88,charging,name=PRO 2 Lightspeed Maus
-```
-Value 0-100, then optional comma-separated fields: `charging` (appends a lightning bolt), `name=<text>` (tooltip; the writer
-replaces commas/control characters with spaces, UTF-8). Unknown fields are ignored; old files without `name=` still work
-(tooltip falls back to "Headset" / "Maus"). Missing line = device offline; missing/empty file = nothing shown.
-Format `<headset-icon> 50%  <mouse-icon> 88%`. Parsing/format: `glasleiste-tap/src/battery.rs`.
-- Same directory watcher as the config (no polling); the file content is compared, so rename/new file is caught.
-- Shown only while `battery=on`, `mode != default`, starter alive, text not empty. Otherwise the TextBlock is removed
-  again (`battery=off`, `mode=default`, starter exit).
-- Created via `RoActivateInstance("...TextBlock")` on the UI thread of the panel; `IPanel::get_Children` gives the
-  `IVector<UIElement>` (vtable independent of T, `IUIElementVector` in ifaces.rs, adopted with `from_raw`). The insert is
-  enqueued on the thread's DispatcherQueue (not done inside the visual-tree callback). White `SolidColorBrush`, 13 pt,
-  vertically centered, 8 px right margin, `IsColorFontEnabled=false` (monochrome emoji). Font family is not set.
-- Panel removed by Explorer -> record dropped, next Add event inserts a new TextBlock.
-- Mutex `Local\glasleiste-battery-embedded` is held while at least one TextBlock is in a tree, released when the last
-  one is removed/dropped. The old widget hides its own overlay while it exists.
-- **Interaction** (`lib.rs`, `ifaces.rs`): hover = native tooltip, `ToolTipService.SetToolTip(textBlock, boxed string)` via
-  `IToolTipServiceStatics` (one line per device: `<name>: 48 % (lädt)`), updated when the file changes. Click =
-  `IUIElement::add_Tapped` with our own `ITappedEventHandler` COM object (`TapHandler`, IID from `windows.ui.xaml.input.h`);
-  the handler only spawns a thread that runs `ShellExecuteW("open", "ms-settings:bluetooth")` (never blocks the UI thread,
-  inside `guard`). The `Tapped` token is removed (`remove_Tapped`) when the `Block` is dropped (panel removed / DLL reset).
-  Chosen over `HyperlinkButton`: no template/style work, the TextBlock keeps look and layout. `IUIElement` declares 67 placeholder
-  slots before `add_Tapped` (counted in the SDK header). Not handled: hover highlight, `Handled=true` on the event.
-- Log: `found tray panel <handle>` per panel; errors only. If missing, the grid name/type changed (use `--trace`).
+## Battery readout in the taskbar (`battery=on|off`, DLL default off, the app writes on)
+Looks and behaves like the overlay of WirelessBattery.exe, but is a real XAML element (child 0 of every `SystemTrayFrameGrid`),
+so it slides with the taskbar instead of popping up. Shown on every monitor that has a taskbar.
+- Data: `%APPDATA%\glasleiste\battery.txt`, written by `WriteReadout` in the fork's `widget.cpp` (atomic), tab-separated:
+  `item <glyph hex> <text> [charging] [dim] [low]`, `tip <line>`. Both programs must be updated together (old `headset=` format = nothing shown).
+- `battery.rs` turns it into one XAML `Button` (hover plate + tooltip built in), `make_block` loads it with `XamlReader.Load`. Fields are
+  untrusted (device names): escaped, cut, glyphs only U+E000..F8FF. Changed content = new Button via `SetAt` in place (no gap).
+- Left/right click: `open_battery_menu` posts `WM_APP+3` to window class `WirelessBatteryWnd` (= click on the overlay, opens its menu).
+  Right click sets `Handled`, otherwise the taskbar menu opens too.
+- Mutex `Local\glasleiste-battery-embedded` is held while a readout is in a tree: the overlay hides. If the XAML fails to load, the
+  mutex is missing and the overlay simply stays.
+- shortcut: colours are the dark-taskbar ones (`shortcut:` comment in battery.rs).
+
+## Second monitor
+A taskbar created later (monitor connected/woken up) reports `BackgroundFill` BEFORE its parents, so `in_tree` failed
+("outside a TaskbarFrame, ignored") and the bar stayed opaque. `retry_taskbar` looks again via the DispatcherQueue.
+Test: toggle "taskbar on all displays"; the log must show `found tray panel`, then `found taskbar BackgroundFill`.
+
+## Windows Settings (SystemSettings.exe), `settings=on`
+`settings_mode`/`settings_tint` (missing = `start_*`, then `mode`/`tint`; independent of `start`). Target: Grid `RootPageGrid`, no background of
+its own, opaque Mica behind it. Hence AcrylicBrush with **HostBackdrop** (desktop behind the window), not Backdrop; `clear` = acrylic
+without tint. Without focus Windows turns host acrylic off; `keep_glass` in the starter prevents that (see next section). Injected by an own poll thread (2 s), because a
+suspended Settings process must not hold up the Start menu.
+
+## File Explorer windows, `explorer=on` (starter only, `glasleiste/src/folders.rs`)
+`DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 3)` from the starter on every `CabinetWClass` window: tab strip and address bar become
+acrylic. Nothing is loaded into Explorer for this. New windows via `SetWinEventHook(EVENT_OBJECT_SHOW)` (about 0.3 s), the config switch via a 2 s
+timer. Off / tray "Beenden" sets Explorer's own value 4 again. No tint or strength (Windows decides). Command bar, navigation pane and file list
+(DirectUIHWND) paint opaque; they would need paint hooks inside explorer.exe (not done on purpose, crash risk).
+The DLL rejects a config with unknown keys, so every new key must be added to `glasleiste-tap/src/config.rs` too.
+
+## Glass without focus (`keep_glass` in `folders.rs`, `stay_active` in the app's `ui.rs`)
+Windows replaces glass with a plain colour in inactive windows. On every foreground change the starter sends (now, +15 ms, +150 ms; only
+notify messages, no hooks): folder windows `WM_NCACTIVATE(1)`, the inner CoreWindow of Settings `WM_ACTIVATE(WA_ACTIVE)`. Real focus and keyboard
+are not touched. Side effect: the window buttons of inactive folder windows look active. Screen captures show at most one plain frame.
 
 ## Search window (SearchHost.exe, Win+S / typing in the Start menu), `start=on`
 Own look via `search_mode`/`search_tint` (default: follows the Start menu); gated by `start` (see "Config"). Restored on `start=off`, `mode=default`, starter exit.
@@ -145,15 +150,46 @@ Own look via `search_mode`/`search_tint` (default: follows the Start menu); gate
   (toggles! check the foreground process is SearchHost), compare screenshots for `mode=default` / `acrylic` / `start=off`.
 
 ## prismglas-app (`prismglas.exe`, egui/eframe glow)
-Window with tabs Glas / Akku / Beleuchtung / Über; replaces `glasleiste-settings` (stays as fallback). Writes
-`config.txt` (150 ms debounce, atomic, comments + unknown keys kept; keys `mode tint start line battery start_mode
-start_tint search_mode search_tint`; no `search_*` keys = "search follows Start menu"). Lighting state:
+Window with tabs Glas / Beleuchtung / Lüfter / Über; replaces `glasleiste-settings` (stays as fallback). Writes
+`config.txt` (150 ms debounce, atomic, comments + unknown keys kept; keys `mode tint start line battery (kept, default on) start_mode
+start_tint search_mode search_tint settings settings_mode settings_tint explorer`; no `search_*` keys = "search follows Start menu"). Lighting state:
 `%APPDATA%\prismglas\rgb.json`; UI language: `%APPDATA%\prismglas\app.txt`. All `prismglas_rgb` calls run in one worker thread.
 OpenRGB: `%LOCALAPPDATA%\prismglas\openrgb` (`scripts\get-openrgb.ps1`) or `--openrgb-dir`.
 Options: `--apply` (headless, errors -> `%LOCALAPPDATA%\prismglas\apply.log`; `glasleiste run` starts it once if rgb.json exists),
-`--config`, `--rgb-config`, `--openrgb-dir`, `--tab glas|akku|licht|ueber`, `--lang de|en`, `--demo` (fake devices).
+`--config`, `--rgb-config`, `--openrgb-dir`, `--fan-config`, `--tab glas|licht|fans|ueber`, `--lang de|en`, `--demo` (fake devices).
 Single instance via `Local\Prismglas` + window class `Window Class` (winit default) / title `Prismglas`.
 No own manifest (rustc already embeds one; a second one breaks the link); winit sets per-monitor DPI at runtime.
 Addressable headers (Gigabyte D_LED1/2: type linear, min 0, max 1024, count 0 until resized): `RgbManager::apply_sized` sends RESIZEZONE per zone name, re-reads the controller, then plans the native mode as before. LED counts per zone name live in rgb.json (`zone_leds`, default 30); worker and `--apply` share `rgbwork::apply_state`. `rgbtest zones|live N1 N2` for diagnosis. No Direct/30 fps animation (Direct and native modes are exclusive per controller).
 Look (`prismglas-app/src/ui.rs`): iOS-26 "Liquid Glass" on real window acrylic. Transparent eframe window + `DwmSetWindowAttribute` (backdrop type 3 acrylic, fallback 2 Mica, else solid dark panel; dark mode, round corners, `DwmExtendFrameIntoClientArea -1`). Panels are semi-transparent white on a ~44 % dark tint (`ui::bg`). All widgets (toggle, slider, segmented, pill button, swatch, tile, card) are hand-painted in ui.rs; Segoe UI Variable is read from `%WINDIR%\Fonts` at run time (nothing embedded). Hidden flag `--test-instance` skips the single-instance mutex (tests only).
 UI rules (after unslop by Damir Sokolovsky, CC BY 4.0; credit also in `ui.rs` and README): graphite ramp (cards white 7 % + hairline 9 %, no gradients/glows), ONE accent `#0072E6` (white text on it >= 4.5:1; green only for status dots), text roles 92/62/45 % white, weights regular + semibold for titles only, 4 px grid, radii card 16 / control 10 / tab bar + switch + segmented pill, one ease-out curve <= 180 ms, no looping motion, 2 px focus ring (`has_focus`), numbers with fixed-width digits (`ui::num_text`), disabled = grey fill (not only transparent). Window icon is flat (no gradient). Test: `--demo --test-instance --config app-test\j\config.txt` (window must be active, else acrylic turns flat grey).
+Window: 940x700 start size, min 760x560, not maximized/fullscreen; no eframe persistence (nothing about the window is saved). Tab content scrolls (`ScrollArea::vertical`).
+Fans tab (`fans.rs` + `ui::curve_plot`): mode Quiet / Normal / Full power / Custom (custom starts from Normal) in `%APPDATA%\prismglas\fans.json` (`--fan-config`), hand-written flat JSON like rgb.json: `{"mode":"custom","curves":"CPU_FAN=30:25,50:40,...;SYS_FAN1=..."}` (`curves` optional, `*` = shared curve while no fan is known). 5 points, x 20-100 C strictly rising, y rising, never below `MIN_PCT` 20 (`normalize`, `drag_point`, `curve_percent`). The app talks to the fan service through `fansvc.rs`. Test: `--demo --test-instance --config app-test\k\config.txt --fan-config app-test\k\fans.json --tab fans`.
+
+## Lüfter: PawnIO (`prismglas-fan`, library, read-only by default)
+Install PawnIO yourself (admin, Microsoft-signed driver, works with HVCI). Opening the device needs an **elevated** process
+(`pawnio_open` -> `0x80070005` otherwise = `FanError::AccessDenied`). Modules (`LpcIO.bin`, `IntelMSR.bin`, `COPYING`; LGPL-2.1, never in git):
+`scripts\get-pawnio-modules.ps1` (release 0.2.12, SHA256 `09698897ce19b92f1043a2e322cfcf0b1fe823e0b576971b178a65244fb0af9d`)
+-> `%LOCALAPPDATA%\prismglas\pawnio-modules` (`FanHardware::open(Some(dir))` overrides). `PawnIOLib.dll` is loaded at run time
+from `%ProgramFiles%\PawnIO`. Test: `target-l\release\examples\faninfo.exe [--json] [--modules dir]`; as admin: `scripts\faninfo-admin.ps1` -> `app-test\faninfo.txt`.
+- Module API (source: PawnIO.Modules `LpcIO.p`/`IntelMSR.p`): LpcIO `ioctl_select_slot[0|1]` (0x2E/0x4E), `ioctl_pio_outb[port,val]`/`ioctl_pio_inb[port]`
+  (only register port, 0x25C/D and BARs found by `ioctl_find_bars`), `ioctl_superio_inb/inw[reg]`, `ioctl_superio_outb[reg,val]`;
+  IntelMSR `ioctl_read_msr[msr]` (allow-list, 0x1B1/0x1A2 ok). The module does NOT send the ITE entry key: we do (`87 01 55 55`, 0x4E ends `AA`) via `pio_outb`,
+  read id (0x20/0x21), `find_bars` (it selects every LDN = unavoidable writes to reg 0x07), LDN 4 base (0x60), exit (reg 0x02 = 0x02, also on error paths).
+- Hardware monitor at base+5 (index) / base+6 (data) through the BAR. Only IT8613/8620/8628/8686/8688/8689/8696 (same register family; 8689E: 6 fans, 6 temps, 6 PWM);
+  other ITE ids -> `ChipNotSupported`. 16-bit tach regs `0D 0E 0F 80 82 4C` + `18 19 1A 81 83 4D`, RPM = 1.35e6/(2*count), fans 4-6 gated by reg 0x0C bits 4/5/2;
+  temps `0x29+i`; PWM ctrl `15 16 17 7F A7 AF` (bit 7 = BIOS curve, duty not shown), duty `63 6B 73 7B A3 AB`. CPU: `TjMax(0x1A2 bits 23:16) - 0x1B1 bits 22:16`.
+- Shared ISA bus mutex `Global\Access_ISABUS.HTP.Method` is taken around each chip access (OpenRGB/other tools).
+- Writing only through `open_control` (fan service); see "Fan service".
+
+## Fan service (`prismglas-fansvc`, service `PrismglasFan`, LocalSystem)
+`install`/`uninstall` (elevated, started by the app) copy to `%ProgramFiles%\Prismglas`, because a SYSTEM service must never load code or modules from a
+user-writable folder. State in `%ProgramData%\Prismglas` (`fans.json`, `originals.txt`; users read only). Pipe `\\.\pipe\PrismglasFan`:
+`get` / `set <fans.json>`, one line each, strictly parsed. Rules and their tests: `prismglas-fan/src/control.rs`.
+- **Confirmed on the board (IT8689E, 2026-12-17):** quiet 21 % = 532 rpm, full = 1790 rpm, ramp down 4 points per tick, off = BIOS again within one tick.
+- Only with the mock: stalled fan, missing temperature, hard kill (`originals.txt`), sleep/resume. Uninstall not run yet.
+- The version decides about the "update" button: raise the versions of app, fansvc and setup together.
+
+## Setup (`prismglas-setup`, own workspace; `scripts/build-setup.ps1`)
+One exe with all files embedded. Files in use (DLL in Explorer) are renamed to `*.oldN`, then Explorer and the hosts are restarted. Starts `glasleiste run` directly
+with no window: `conhost --headless` ends at once when started from a window program without standard handles. Update tested live; a first install on a
+clean PC and `/uninstall` are not tested.

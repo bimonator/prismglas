@@ -1,62 +1,81 @@
-//! `%APPDATA%\glasleiste\battery.txt` (next to the config): lines `headset=<0-100>[,charging][,name=<text>]` and
-//! `mouse=...`. A missing line = device offline, missing/empty file = show nothing. Unknown fields are ignored
-//! (so the format can grow); the name never contains a comma or a line break (the writer replaces them).
+//! `%APPDATA%\glasleiste\battery.txt` (next to the config), written by WirelessBattery.exe: exactly what its own overlay
+//! draws. Tab-separated lines: `item <glyph hex> <text> [charging] [dim] [low]` and `tip <line>`.
+//! No valid item / missing file = show nothing; unknown lines and flags are ignored.
+//!
+//! The result is XAML that Explorer parses, so every field is treated as untrusted: glyphs only from the icon
+//! font's private-use range, text escaped and cut.
 
+use std::fmt::Write;
 use std::path::PathBuf;
 
-const ICONS: [&str; 2] = ["\u{1F3A7}", "\u{1F5B1}"]; // headset, mouse
-const CHARGING: &str = "\u{26A1}";
-const FALLBACK_NAMES: [&str; 2] = ["Headset", "Maus"];
-
-/// What the taskbar shows: `text` is the visible line, `tip` the tooltip (one line per device).
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Battery {
-    pub text: String,
-    pub tip: String,
-}
-
-impl Battery {
-    pub const EMPTY: Battery = Battery { text: String::new(), tip: String::new() };
-}
+const MAX_ITEMS: usize = 8;
+const MAX_TEXT: usize = 16;
+const MAX_TIP: usize = 1000;
 
 pub fn path() -> Option<PathBuf> {
     Some(crate::config::config_dir()?.join("battery.txt"))
 }
 
-/// Text and tooltip for the taskbar; both empty = nothing to show. Unknown or broken lines are skipped.
-pub fn format(text: &str) -> Battery {
-    let mut parts: [Option<(String, String)>; 2] = [None, None];
-    for raw in text.lines() {
-        let Some((key, value)) = raw.trim().trim_start_matches('\u{feff}').split_once('=') else { continue };
-        let i = match key.trim().to_ascii_lowercase().as_str() {
-            "headset" => 0,
-            "mouse" => 1,
-            _ => continue,
-        };
-        let mut fields = value.split(',');
-        let Ok(pct) = fields.next().unwrap_or("").trim().parse::<u32>() else { continue };
-        let pct = pct.min(100);
-        let (mut charging, mut name) = (false, "");
-        for f in fields {
-            let f = f.trim();
-            if f.eq_ignore_ascii_case("charging") {
-                charging = true;
-            } else if let Some(n) = f.get(..5).filter(|k| k.eq_ignore_ascii_case("name=")).map(|_| f[5..].trim()) {
-                name = n;
-            }
+/// Attribute value: XML-escaped, `{}` in front so a leading `{` is not read as a markup extension.
+fn attr(s: &str, max: usize) -> String {
+    let mut o = String::from("{}");
+    for c in s.chars().take(max) {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\n' => o.push_str("&#10;"),
+            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => o.push(' '), // not allowed in XML
+            c => o.push(c),
         }
-        let name = if name.is_empty() { FALLBACK_NAMES[i] } else { name };
-        parts[i] = Some((
-            format!("{} {pct}%{}", ICONS[i], if charging { CHARGING } else { "" }),
-            format!("{name}: {pct} %{}", if charging { " (l\u{e4}dt)" } else { "" }),
-        ));
     }
-    let (texts, tips): (Vec<_>, Vec<_>) = parts.into_iter().flatten().unzip();
-    Battery { text: texts.join("  "), tip: tips.join("\n") }
+    o
 }
 
-/// Current battery view; unreadable file = empty.
-pub fn load() -> Battery {
+/// The readout as one XAML Button (hover plate and tooltip are built in); empty = nothing to show.
+/// Sizes, gaps and colours are those of the overlay (`Layout`/`Paint` in widget.cpp).
+/// shortcut: hover, low and charging colours are the dark-taskbar ones; add the light set if a light theme is used.
+pub fn format(text: &str) -> String {
+    let (mut items, mut tips, mut n) = (String::new(), Vec::new(), 0);
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[..] {
+            ["tip", tip] => tips.push(tip),
+            ["item", glyph, label, ref flags @ ..] if n < MAX_ITEMS => {
+                let Some(g) = u32::from_str_radix(glyph, 16).ok().filter(|g| (0xE000..=0xF8FF).contains(g)) else { continue };
+                let has = |k: &str| flags.contains(&k);
+                let opacity = if has("dim") { "0.47" } else { "1" };
+                let gap = if n > 0 { 14 } else { 0 };
+                let _ = write!(items, r#"<StackPanel Orientation="Horizontal" Opacity="{opacity}" Margin="{gap},0,0,0">{}"#, icon(g, 16, ""));
+                if !label.is_empty() {
+                    let color = if has("low") { r##" Foreground="#FF5A5A""## } else { "" };
+                    let _ = write!(items, r#"<TextBlock FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" Margin="5,0,0,0" VerticalAlignment="Center"{color} Text="{}"/>"#, attr(label, MAX_TEXT));
+                }
+                if has("charging") {
+                    items.push_str(&icon(0xE945, 11, r##" Margin="2,0,0,0" Foreground="#60CDFF""##));
+                }
+                items.push_str("</StackPanel>");
+                n += 1;
+            }
+            _ => {}
+        }
+    }
+    if n == 0 {
+        return String::new();
+    }
+    let tip = attr(&tips.join("\n"), MAX_TIP);
+    format!(
+        r##"<Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent" BorderThickness="0" CornerRadius="4" Padding="8,0" Margin="0,4,2,4" MinWidth="0" MinHeight="0" VerticalAlignment="Stretch" IsTabStop="False" AutomationProperties.Name="{tip}" ToolTipService.ToolTip="{tip}"><Button.Resources><SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1AFFFFFF"/><SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#14FFFFFF"/></Button.Resources><StackPanel Orientation="Horizontal">{items}</StackPanel></Button>"##
+    )
+}
+
+fn icon(glyph: u32, size: u32, extra: &str) -> String {
+    format!(r#"<TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{size}" VerticalAlignment="Center"{extra} Text="&#x{glyph:X};"/>"#)
+}
+
+/// Current readout; unreadable file = empty.
+pub fn load() -> String {
     path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| format(&t)).unwrap_or_default()
 }
 
@@ -65,27 +84,26 @@ mod tests {
     use super::format;
 
     #[test]
-    fn formats() {
-        let b = format("headset=50\nmouse=88\n");
-        assert_eq!(b.text, "\u{1F3A7} 50%  \u{1F5B1} 88%");
-        assert_eq!(b.tip, "Headset: 50 %\nMaus: 88 %");
-        assert_eq!(format("mouse=88,charging\r\n").text, "\u{1F5B1} 88%\u{26A1}");
-        assert_eq!(format("\u{feff}Headset = 5 , Charging\nmouse=300").text, "\u{1F3A7} 5%\u{26A1}  \u{1F5B1} 100%");
+    fn items_flags_and_tip() {
+        let x = format("item\tE7F6\t18%\tlow\nitem\tE962\t81%\tcharging\tdim\ntip\tHeadset: 18%\ntip\tMaus: 81%, charging\n");
+        assert_eq!(x.matches("<TextBlock").count(), 5); // 2 icons, 2 texts, 1 bolt
+        assert!(x.contains("&#xE7F6;") && x.contains("&#xE962;") && x.contains("&#xE945;"));
+        assert!(x.contains(r##"Foreground="#FF5A5A" Text="{}18%""##) && x.contains(r#"Opacity="0.47""#));
+        assert!(x.contains(r#"ToolTip="{}Headset: 18%&#10;Maus: 81%, charging""#));
     }
 
     #[test]
-    fn names_and_unknown_fields() {
-        let b = format("headset=48,charging,name=PRO X Wireless Gaming Headset\nmouse=88,future=1,NAME= PRO 2 Lightspeed Maus ,charging");
-        assert_eq!(b.tip, "PRO X Wireless Gaming Headset: 48 % (l\u{e4}dt)\nPRO 2 Lightspeed Maus: 88 % (l\u{e4}dt)");
-        // empty name -> fallback; line order does not matter; non-ASCII name survives
-        assert_eq!(format("mouse=7,name=\nheadset=1,name=\u{e4}\u{1F3A7}").tip, "\u{e4}\u{1F3A7}: 1 %\nMaus: 7 %");
+    fn untrusted_fields_stay_text() {
+        let x = format("item\tE7F6\t\"/><Evil a=\"\ntip\t{Binding} <b> & \"q\" \u{1}\n");
+        assert!(!x.contains("<Evil") && !x.contains("<b>") && !x.contains('\u{1}'));
+        assert!(x.contains(r#"ToolTip="{}{Binding} &lt;b&gt; &amp; &quot;q&quot;  ""#), "{x}");
+        assert!(format(&"item\tE7F6\t1%\n".repeat(50)).matches("E7F6").count() == 8);
     }
 
     #[test]
     fn empty_and_broken() {
-        for t in ["", "\n", "headset=x\nmouse=\nfoo=1\nnonsense\n", "headset=-3"] {
-            let b = format(t);
-            assert!(b.text.is_empty() && b.tip.is_empty(), "{t:?}");
+        for t in ["", "\n", "tip\tx", "item\t41\t5%", "item\tzz\t5%", "item\tE7F6", "headset=50,name=old format"] {
+            assert!(format(t).is_empty(), "{t:?}");
         }
     }
 }
