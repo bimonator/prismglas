@@ -79,7 +79,7 @@ and `line=off` (default) its Fill becomes a transparent SolidColorBrush; origina
 
 ## Tray icon (starter, `glasleiste/src/tray.rs`)
 `run` spawns a thread with a hidden top-level window (not message-only: needs the `TaskbarCreated` broadcast),
-classic `Shell_NotifyIconW` callbacks, icon drawn at runtime (32x32 DIB -> CreateIconIndirect). Double click or
+classic `Shell_NotifyIconW` callbacks, icon = icon 1 of the exe. Double click or
 menu "Settings" starts `prismglas.exe` (fallback `glasleiste-settings.exe`; same folder; `--config` passed on; `run` also starts `prismglas.exe --apply` once if lights.txt or the old rgb.json exists), "Quit" =
 `process::exit` (DLL restores the taskbar). Settings app is single-instance (`Local\GlasleisteSettings` mutex,
 raises the existing window). `glasleiste tray-test` shows only the tray icon (no injection).
@@ -109,12 +109,16 @@ its own, opaque Mica behind it. Hence AcrylicBrush with **HostBackdrop** (deskto
 without tint. Without focus Windows turns host acrylic off; `keep_glass` in the starter prevents that (see next section). Injected by an own poll thread (2 s), because a
 suspended Settings process must not hold up the Start menu.
 
-## File Explorer windows, `explorer=on` (starter only, `glasleiste/src/folders.rs`)
-`DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 3)` from the starter on every `CabinetWClass` window: tab strip and address bar become
-acrylic. Nothing is loaded into Explorer for this. New windows via `SetWinEventHook(EVENT_OBJECT_SHOW)` (about 0.3 s), the config switch via a 2 s
-timer. Off / tray "Beenden" sets Explorer's own value 4 again. No tint or strength (Windows decides). Command bar, navigation pane and file list
-(DirectUIHWND) paint opaque; they would need paint hooks inside explorer.exe (not done on purpose, crash risk).
-The DLL rejects a config with unknown keys, so every new key must be added to `glasleiste-tap/src/config.rs` too.
+## File Explorer windows (`glasleiste/src/folders.rs`, `glasleiste-tap/src/folder.rs`, `winui.rs`)
+- Backdrop: the starter sets `DWMWA_SYSTEMBACKDROP_TYPE` = 3 on every `CabinetWClass` window (`EVENT_OBJECT_SHOW`, config switch by a 2 s timer).
+  Off / tray "Quit" sets Explorer's own value 4 again.
+- File list, navigation pane, status bar are GDI. The DLL replaces `BitBlt`, `FillRect` and `EndBufferedPaint` in the import tables of six system
+  libraries: pixels of the plain dark backgrounds (`DARK`) become the premultiplied glass colour, all others opaque. No code is patched. Dark theme only.
+- Command bar, Home, Gallery, details pane are WinUI 3: a second XAML Diagnostics connection in the same process
+  (`Microsoft.Internal.FrameworkUdk.dll`, endpoint `WinUIVisualDiagConnectionN`). `GetPropertyIndex` wants full names
+  (`Microsoft.UI.Xaml.Controls.Panel.Background`). The old brush is kept as an object: its handle alone is forgotten once nothing uses it.
+- Control Panel and folder windows in a process of their own are not reached: glass only at the top. The strip of the navigation scrollbar stays dark.
+- Keys: `explorer=on|off`, `explorer_mode`, `explorer_tint`.
 
 ## Glass without focus (`keep_glass` in `folders.rs`, `stay_active` in the app's `ui.rs`)
 Windows replaces glass with a plain colour in inactive windows. On every foreground change the starter sends (now, +15 ms, +150 ms; only
@@ -162,7 +166,7 @@ Single instance via `Local\Prismglas` + window class `Window Class` (winit defau
 No own manifest (rustc already embeds one; a second one breaks the link); winit sets per-monitor DPI at runtime.
 Addressable headers (Gigabyte D_LED1/2: type linear, min 0, max 1024, count 0 until resized): `RgbManager::apply_sized` sends RESIZEZONE per zone name, re-reads the controller, then plans the native mode as before. LED counts per zone name live in rgb.json (`zone_leds`, default 30); worker and `--apply` share `rgbwork::apply_state`. `rgbtest zones|live N1 N2` for diagnosis. No Direct/30 fps animation (Direct and native modes are exclusive per controller).
 Look (`prismglas-app/src/ui.rs`): iOS-26 "Liquid Glass" on real window acrylic. Transparent eframe window + `DwmSetWindowAttribute` (backdrop type 3 acrylic, fallback 2 Mica, else solid dark panel; dark mode, round corners, `DwmExtendFrameIntoClientArea -1`). Panels are semi-transparent white on a ~44 % dark tint (`ui::bg`). All widgets (toggle, slider, segmented, pill button, swatch, tile, card) are hand-painted in ui.rs; Segoe UI Variable is read from `%WINDIR%\Fonts` at run time (nothing embedded). Hidden flag `--test-instance` skips the single-instance mutex (tests only).
-UI rules (after unslop by Damir Sokolovsky, CC BY 4.0; credit also in `ui.rs` and README): graphite ramp (cards white 7 % + hairline 9 %, no gradients/glows), ONE accent `#0072E6` (white text on it >= 4.5:1; green only for status dots), text roles 92/62/45 % white, weights regular + semibold for titles only, 4 px grid, radii card 16 / control 10 / tab bar + switch + segmented pill, one ease-out curve <= 180 ms, no looping motion, 2 px focus ring (`has_focus`), numbers with fixed-width digits (`ui::num_text`), disabled = grey fill (not only transparent). Window icon is flat (no gradient). Test: `--demo --test-instance --config app-test\j\config.txt` (window must be active, else acrylic turns flat grey).
+UI rules (after unslop by Damir Sokolovsky, CC BY 4.0; credit also in `ui.rs` and README): graphite ramp (cards white 7 % + hairline 9 %, no gradients/glows), ONE accent `#0072E6` (white text on it >= 4.5:1; green only for status dots), text roles 92/62/45 % white, weights regular + semibold for titles only, 4 px grid, radii card 16 / control 10 / tab bar + switch + segmented pill, one ease-out curve <= 180 ms, no looping motion, 2 px focus ring (`has_focus`), numbers with fixed-width digits (`ui::num_text`), disabled = grey fill (not only transparent). Test: `--demo --test-instance --config app-test\j\config.txt` (window must be active, else acrylic turns flat grey).
 Window: 940x700 start size, min 760x560, not maximized/fullscreen; no eframe persistence (nothing about the window is saved). Tab content scrolls (`ScrollArea::vertical`).
 Fans tab (`fans.rs` + `ui::curve_plot`): mode Quiet / Normal / Full power / Custom (custom starts from Normal) in `%APPDATA%\prismglas\fans.json` (`--fan-config`), hand-written flat JSON like rgb.json: `{"mode":"custom","curves":"CPU_FAN=30:25,50:40,...;SYS_FAN1=..."}` (`curves` optional, `*` = shared curve while no fan is known). 5 points, x 20-100 C strictly rising, y rising, never below `MIN_PCT` 20 (`normalize`, `drag_point`, `curve_percent`). The app talks to the fan service through `fansvc.rs`. Test: `--demo --test-instance --config app-test\k\config.txt --fan-config app-test\k\fans.json --tab fans`.
 
@@ -207,7 +211,12 @@ NVMe health log through `IOCTL_STORAGE_QUERY_PROPERTY` with access 0: no adminis
 Drivers only through the Windows Update Agent; installing starts `prismglas.exe --install-drivers <GUIDs>` elevated, it searches again and installs only
 what Windows Update offers for this PC. The Gigabyte site answers automated requests with 403, so there is only a link. No BIOS updates on purpose.
 NVIDIA (`prismglas-app/src/gpu.rs`): the driver search behind nvidia.com (undocumented, may change; then the card says "does not answer"). The installer must
-come from `*.download.nvidia.com` and carry a valid signature of NVIDIA Corporation; its own window does the rest. Windows' 32.0.16.1088 = NVIDIA's 610.88.
+come from `*.download.nvidia.com`; the elevated side copies it to `%ProgramFiles%\Prismglas`, checks the signature of that copy and runs it with
+`-s -noreboot` (0 = done, 1 = restart needed). Windows' 32.0.16.1088 = NVIDIA's 610.88. `driverjob.rs` joins both: one search, one administrator prompt.
+
+## Logo
+`assets/logo.svg` is the source. `assets/prismglas.ico` goes into every exe through `assets/icon.rs` (build scripts, `windres`); up to 32 px it holds a
+larger drawing without the wide margin. `assets/icon64.rgba` is the window icon.
 
 ## Updates (`prismglas-app/src/update.rs`, `scripts/release.ps1`)
 `releases/latest` of the repository -> tag newer than the app -> `Prismglas-Setup.exe`, SHA256 compared with the `digest` GitHub publishes -> setup with

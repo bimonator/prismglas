@@ -1,3 +1,5 @@
+<img src="docs/img/logo.png" width="96" alt="Prismglas Logo">
+
 # Prismglas
 
 **Deutsch** · [English](#english)
@@ -11,15 +13,16 @@ Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Gla
 | Reiter | Was du einstellst |
 |---|---|
 | **Überblick** | CPU-Temperatur der letzten 5 Minuten, Zustand jeder SSD (Restleben, Temperatur, Betriebsstunden) in klaren Worten, Akkus von Maus und Headset, auf Wunsch auch in der Taskleiste. Warnt, wenn ein anderes Programm dieselben Lüfter und Lichter steuert. |
-| **Glas** | Ein Klick für alles (Original, Klar, Glas), oder fein eingestellt: Taskleiste (alle Monitore), Startmenü, Suche und das Fenster Windows-Einstellungen **einzeln**, mit kleinem Bild, was gemeint ist. Beim Datei-Explorer werden Tab- und Adressleiste zu Glas. Zur Wahl steht jeweils: Original, komplett durchsichtig oder Glas (Acryl). Stärke per Regler, Farbe per Klick. Die dünne Linie oben an der Taskleiste lässt sich ausblenden. Das Glas bleibt auch, wenn du in ein anderes Fenster klickst. |
+| **Glas** | Bereich anklicken (Alles, Taskleiste, Startmenü, Suche, Windows-Einstellungen, Explorer), Aussehen wählen: Original, Klar oder Glas. Bilder zeigen, was passiert. Bei Glas kommen Stärke und Farbe dazu. Beim Datei-Explorer wird das **ganze Fenster** zu Glas, auch Dateiliste und Seitenleiste (nur im dunklen Modus). Die Suche bleibt immer lesbar, deshalb gibt es dort kein Klar. |
 | **Beleuchtung** | Mainboard und alle Geräte, die OpenRGB kennt (Maus, Tastatur, Headset, RAM ...). Beim Mainboard bekommt jeder Anschluss seinen eigenen Effekt: **blinken lassen**, im Gehäusebild anklicken, wo es leuchtet, Farbe wählen. |
 | **Lüfter** | BIOS (Standard), Leise, Normal, Volle Leistung oder eigene Kurve pro Lüfter (5 Punkte, nie unter 20 %). Diagramme zeigen Temperatur und Drehzahl, und welcher Teil der Kurve bei dir gerade zählt. Gilt auch bei geschlossenem Fenster. |
-| **Treiber** | Installierte Treiber, neuester NVIDIA-Grafiktreiber direkt in der App, alles andere über Windows Update, Link zur Seite deines Mainboards. Kein BIOS-Update. |
+| **Treiber** | Sucht neue Treiber bei NVIDIA und Windows Update und installiert alle **mit einem Klick**: eine Windows-Abfrage, keine fremden Fenster, keine Website. Darunter stehen die installierten Treiber. Für AMD und Intel kommt der Treiber aus Windows Update, dazu ein Link zur neuesten Version. Kein BIOS-Update. |
 | **Einstellungen** | Update installieren, Sprache (Englisch oder Deutsch), Logs. |
 
 ![Überblick](docs/img/overview.png)
 ![Beleuchtung](docs/img/lighting.png)
 ![Lüfter](docs/img/fans.png)
+![Treiber](docs/img/drivers.png)
 
 Alle Änderungen gelten **sofort**, ohne „Speichern". Die App startet auf Englisch, Deutsch stellst du unter **Settings** ein.
 
@@ -27,7 +30,7 @@ Alle Änderungen gelten **sofort**, ohne „Speichern". Die App startet auf Engl
 
 1. **`Prismglas-Setup.exe`** doppelklicken und bestätigen. Fertig, das Glas ist sofort da und startet ab jetzt mit Windows.
    Windows warnt eventuell („Der Computer wurde durch Windows geschützt"), weil die Datei nicht signiert ist: *Weitere Informationen* → *Trotzdem ausführen*.
-2. **Öffnen:** über das Startmenü („Prismglas") oder per Doppelklick auf das blaue Glas-Symbol im Infobereich der Taskleiste.
+2. **Öffnen:** über das Startmenü („Prismglas") oder per Doppelklick auf das Prismglas-Symbol im Infobereich der Taskleiste.
 3. **Beleuchtung und Lüfter** richtest du bei Bedarf in der App mit je einem Knopf ein. Die Lüftersteuerung braucht den kostenlosen Treiber [PawnIO](https://pawnio.eu) und fragt einmal nach Administratorrechten.
 
 **Aktualisieren:** Gibt es eine neue Version, zeigt die App **Update installieren**. Einstellungen bleiben. Ein neues Setup von Hand auszuführen geht auch. **Entfernen:** Einstellungen → Apps → Prismglas.
@@ -65,6 +68,8 @@ Die Messwerte der CPU sind so klein, dass sie von Messung zu Messung schwanken. 
 - SSD-Zustand gibt es für NVMe-Laufwerke. SATA-Laufwerke zeigen höchstens die Temperatur.
 - Manche Tastaturen und Mäuse geben ihr Licht nicht frei, sie fehlen dann in der Liste.
 - Tasten-Belegung von Tastatur oder Maus ist nicht möglich, nur Beleuchtung.
+- Systemsteuerung und Ordnerfenster in einem eigenen Prozess bekommen nur oben Glas.
+- Beim NVIDIA-Treiber wird der Bildschirm während der Installation kurz schwarz, das ist normal.
 - Windows-Updates können die Oberfläche ändern; dann muss die DLL angepasst werden.
 - Adressierbare Anschlüsse (D_LED, 5 V, 3-polig) leuchten erst, wenn unter Beleuchtung die Anzahl der LEDs eingestellt ist (Standard 30). Effekte laufen über die Hardware-Modi des Mainboards (Einfarbig, Atmen, Farbwechsel); „Regenbogen“ ist dort ein Farbwechsel aller LEDs gleichzeitig. Ein echter Lauf-Regenbogen wäre nur per Software-Animation möglich und liefe nur, solange Prismglas offen ist (nicht eingebaut).
 - Nur für den privaten Gebrauch auf dem eigenen PC.
@@ -82,15 +87,16 @@ A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search*
 | Tab | What you set |
 |---|---|
 | **Overview** | CPU temperature of the last 5 minutes, health of every SSD (life left, temperature, hours in use) in plain words, batteries of mouse and headset, also in the taskbar if you like. Warns when another program controls the same fans and lights. |
-| **Glass** | One click for everything (original, clear, glass), or in detail: taskbar (all monitors), Start menu, search and the Windows Settings window **separately**, each with a small picture of what it is. File Explorer gets a glass tab strip and address bar. Choose between: original, fully see-through, or glass (acrylic). Strength slider, one-click colors. The thin line on top of the taskbar can be hidden. The glass stays when you click into another window. |
+| **Glass** | Click an area (everything, taskbar, Start menu, search, Windows Settings, File Explorer), pick a look: original, clear or glass. Pictures show what happens. Glass adds strength and color. File Explorer turns to glass as a **whole window**, file list and navigation pane included (dark mode only). Search always stays readable, so it has no clear look. |
 | **Lighting** | Motherboard and every device OpenRGB knows (mouse, keyboard, headset, memory ...). Each motherboard connector gets its own effect: **let it blink**, click in the case picture where it shines, pick a color. |
 | **Fans** | BIOS (default), Quiet, Normal, Full power or a custom curve per fan (5 points, never below 20 %). Diagrams show temperature and speed, and which part of the curve matters right now. Keeps working with the window closed. |
-| **Drivers** | Installed drivers, the latest NVIDIA graphics driver right in the app, everything else through Windows Update, a link to the page of your motherboard. No BIOS updates. |
+| **Drivers** | Looks for new drivers at NVIDIA and Windows Update and installs all of them **with one click**: one Windows prompt, no foreign windows, no website. The installed drivers are listed below. AMD and Intel drivers come from Windows Update, plus a link to the latest version. No BIOS updates. |
 | **Settings** | Install updates, language (English or German), logs. |
 
 ![Overview](docs/img/overview.png)
 ![Lighting](docs/img/lighting.png)
 ![Fans](docs/img/fans.png)
+![Drivers](docs/img/drivers.png)
 
 Everything applies **instantly**, there is no "Save" button. The app starts in English, German is under **Settings**.
 
@@ -98,7 +104,7 @@ Everything applies **instantly**, there is no "Save" button. The app starts in E
 
 1. Double-click **`Prismglas-Setup.exe`** and confirm. Done: the glass is there at once and starts with Windows from now on.
    Windows may warn ("Windows protected your PC") because the file is not signed: *More info* → *Run anyway*.
-2. **Open** it from the Start menu ("Prismglas") or with a double-click on the blue glass icon in the taskbar tray.
+2. **Open** it from the Start menu ("Prismglas") or with a double-click on the Prismglas icon in the taskbar tray.
 3. **Lighting and fans** are set up in the app with one button each, if you want them. Fan control needs the free driver [PawnIO](https://pawnio.eu) and asks for administrator rights once.
 
 **Update:** when there is a new version, the app shows **Install update**. Your settings stay. Running a new setup by hand works too. **Remove:** Settings → Apps → Prismglas.
@@ -136,6 +142,8 @@ The CPU values are so small that they vary from run to run. The starter used abo
 - SSD health works for NVMe drives. SATA drives show their temperature at most.
 - Some keyboards and mice do not let other programs control their light; they are missing from the list.
 - Key remapping of keyboard or mouse is not possible, only lighting.
+- Control Panel and folder windows in a process of their own only get glass at the top.
+- The screen goes black for a moment while the NVIDIA driver installs, that is normal.
 - Windows updates may change the shell; the DLL then needs an update.
 - Addressable headers (D_LED, 5 V, 3-pin) only light up once the LED count is set under Lighting (default 30). Effects use the board's hardware modes (solid, breathing, color cycle); "Rainbow" there is a color cycle of all LEDs at once. A true moving rainbow would need a software animation that only runs while Prismglas is open (not built).
 - For private use on your own PC only.

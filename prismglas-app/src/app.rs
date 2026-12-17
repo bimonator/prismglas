@@ -1,14 +1,16 @@
 //! The window: tab bar + six tabs. Immediate mode, repaints only on input or new readings.
 
+mod glass;
 mod light;
 mod pages;
 
-use crate::config::{self, alpha_to_pct, pct_to_alpha, Glass, Kind, Layer, Look, Mode, RgbState};
+use crate::config::{self, Glass, Kind, RgbState};
 use crate::fans::{self, FanState, FanWorker, Preset, Snapshot};
 use crate::{fansvc, lightsetup};
 use crate::rgbwork::{sort_devices, Msg, Worker};
-use crate::gpu::{self, Gpu, GpuState};
-use crate::sysinfo::{Search, SearchState, Snap, SysWorker};
+use crate::driverjob::{self, Step};
+use crate::gpu;
+use crate::sysinfo::{Snap, SysWorker};
 use crate::ui::{self, card, dim, muted};
 use crate::update::{Update, UpdateState};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
@@ -102,11 +104,14 @@ impl Debounce {
 }
 
 pub struct App {
+    logo: egui::TextureHandle,
     tab: Tab,
     lang: Lang,
     paths: Paths,
     demo: bool,
     glass: Glass,
+    /// What the Glass tab edits.
+    area: glass::Area,
     glass_d: Debounce,
     rgb: RgbState,
     rgb_d: Debounce,
@@ -137,10 +142,9 @@ pub struct App {
     sys_worker: Option<SysWorker>,
     sys: Option<Snap>,
     drivers: Option<(prismglas_sys::drivers::Board, Vec<prismglas_sys::drivers::Driver>)>,
-    driver_search: SearchState,
+    driver_job: driverjob::State,
     /// Offered drivers the user switched off.
     driver_skip: HashSet<String>,
-    gpu: GpuState,
     update: UpdateState,
     /// "Later" was clicked in the pop-up.
     update_later: bool,
@@ -158,96 +162,6 @@ fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Area {
-    Taskbar,
-    Start,
-    Search,
-    Settings,
-    Explorer,
-}
-
-/// 160x96 schematic of a Windows desktop: all of it quiet grey, only the part this card changes is outlined in the
-/// accent (grey while the card is off) and filled the way the chosen look renders (original = solid, clear = none, glass = tint).
-fn schematic(ui: &mut Ui, area: Area, l: &Layer, on: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(160.0, 96.0), Sense::hover());
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 12, ui::w(10));
-    p.rect_stroke(rect, 12, Stroke::new(1.0, ui::w(23)), StrokeKind::Inside);
-    let sq = |p: &Painter, x: f32, y: f32, s: f32, a: u8| p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(s, s)), 2, ui::w(a));
-    let boxed = |p: &Painter, r: Rect, a: u8| {
-        p.rect_filled(r, 4, ui::w(a));
-        p.rect_stroke(r, 4, Stroke::new(1.0, ui::w(26)), StrokeKind::Inside);
-    };
-    let (x0, y0) = (rect.left(), rect.top());
-    for y in [8.0, 24.0] {
-        sq(&p, x0 + 8.0, y0 + y, 8.0, 20); // desktop icons
-    }
-    let bar = Rect::from_min_max(pos2(x0 + 4.0, rect.bottom() - 16.0), pos2(rect.right() - 4.0, rect.bottom() - 4.0));
-    let apps = |p: &Painter, a: u8| {
-        for i in 0..5 {
-            sq(p, bar.center().x - 28.0 + 12.0 * i as f32, bar.center().y - 4.0, 8.0, a);
-        }
-    };
-    // The highlighted surface: fill like the look, accent outline.
-    let hl = |p: &Painter, r: Rect| {
-        match l.mode {
-            Mode::Default => _ = p.rect_filled(r, 4, Color32::from_rgb(24, 24, 28)),
-            Mode::Clear => {}
-            Mode::Acrylic | Mode::Blur => _ = p.rect_filled(r, 4, Color32::from_rgba_unmultiplied(l.rgb[0], l.rgb[1], l.rgb[2], l.alpha)),
-        }
-        p.rect_stroke(r, 4, Stroke::new(2.0, if on { ui::ACCENT } else { ui::w(40) }), StrokeKind::Inside);
-    };
-    let panel = |w: f32, h: f32| Rect::from_min_size(pos2(rect.center().x - w / 2.0, bar.top() - 4.0 - h), vec2(w, h));
-    let cell = |r: Rect, x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(r.min + vec2(x, y), vec2(w, h));
-    if area == Area::Taskbar {
-        hl(&p, bar);
-        apps(&p, 70);
-        return;
-    }
-    boxed(&p, bar, 14);
-    apps(&p, 30);
-    match area {
-        Area::Start => {
-            let r = panel(72.0, 56.0);
-            hl(&p, r);
-            boxed(&p, cell(r, 8.0, 8.0, 56.0, 8.0), 30);
-            for (cx, cy) in (0..8).map(|i| (i % 4, i / 4)) {
-                sq(&p, r.left() + 8.0 + 16.0 * cx as f32, r.top() + 24.0 + 16.0 * cy as f32, 8.0, 50);
-            }
-        }
-        Area::Search => {
-            let r = panel(112.0, 64.0);
-            hl(&p, r);
-            boxed(&p, cell(r, 8.0, 8.0, 96.0, 8.0), 30);
-            p.rect_filled(cell(r, 12.0, 10.0, 1.0, 4.0), 0, ui::w(90)); // text caret
-            for i in 0..3 {
-                p.rect_filled(cell(r, 8.0, 24.0 + 12.0 * i as f32, 40.0, 8.0), 2, ui::w(if i == 0 { 50 } else { 30 }));
-            }
-            boxed(&p, cell(r, 56.0, 24.0, 48.0, 32.0), 20);
-        }
-        Area::Explorer => {
-            let r = panel(120.0, 64.0);
-            boxed(&p, r, 20);
-            hl(&p, cell(r, 0.0, 0.0, 120.0, 20.0));
-            boxed(&p, cell(r, 8.0, 6.0, 64.0, 8.0), 30);
-            for i in 0..3 {
-                p.rect_filled(cell(r, 8.0, 26.0 + 12.0 * i as f32, 20.0, 8.0), 2, ui::w(30));
-                p.rect_filled(cell(r, 36.0, 26.0 + 12.0 * i as f32, 76.0, 8.0), 2, ui::w(30));
-            }
-        }
-        _ => {
-            let r = panel(120.0, 64.0);
-            hl(&p, r);
-            for i in 0..4 {
-                p.rect_filled(cell(r, 8.0, 8.0 + 12.0 * i as f32, 28.0, 8.0), 2, ui::w(if i == 0 { 50 } else { 30 }));
-            }
-            boxed(&p, cell(r, 44.0, 8.0, 68.0, 20.0), 20);
-            boxed(&p, cell(r, 44.0, 36.0, 68.0, 20.0), 20);
-        }
-    }
-}
-
 /// Swatches + the egui color popup. True if the color changed.
 fn color_row(ui: &mut Ui, c: &mut [u8; 3]) -> bool {
     let mut ch = false;
@@ -260,51 +174,6 @@ fn color_row(ui: &mut Ui, c: &mut [u8; 3]) -> bool {
     }
     ui.add_space(4.0);
     ch | ui.color_edit_button_srgb(c).changed()
-}
-
-/// One glass card: schematic at the left, beside it title, one-line explanation, switch, mode selector, strength + color.
-/// `enabled` greys out the card controls; `toggle` draws the switch (label after it). True on any change.
-#[allow(clippy::too_many_arguments)]
-fn layer_card(ui: &mut Ui, lang: Lang, area: Area, title: &str, desc: &str, shown: &Layer, l: &mut Layer, enabled: bool, toggle: impl FnOnce(&mut Ui) -> bool) -> bool {
-    let mut ch = false;
-    card(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            schematic(ui, area, shown, enabled);
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.heading(title);
-                ui.label(dim(desc));
-                ui.horizontal(|ui| ch |= toggle(ui));
-                ui.add_enabled_ui(enabled, |ui| {
-                    let mut m = if l.mode == Mode::Blur { Mode::Acrylic } else { l.mode };
-                    let items = [
-                        (Mode::Default, tr(lang, "Aus (Original)", "Off (original)")),
-                        (Mode::Clear, tr(lang, "Klar (durchsichtig)", "Clear (see-through)")),
-                        (Mode::Acrylic, tr(lang, "Glas (Acryl)", "Glass (acrylic)")),
-                    ];
-                    if ui::segmented(ui, &mut m, &items, false) {
-                        l.mode = m;
-                        ch = true;
-                    }
-                });
-                ui.add_enabled_ui(enabled && matches!(l.mode, Mode::Acrylic | Mode::Blur), |ui| {
-                    ui.horizontal(|ui| {
-                        row_label(ui, tr(lang, "Stärke", "Strength"));
-                        let mut pct = alpha_to_pct(l.alpha);
-                        if ui::slider(ui, &mut pct, SLIDER_W).changed() {
-                            l.alpha = pct_to_alpha(pct);
-                            ch = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        row_label(ui, tr(lang, "Farbe", "Color"));
-                        ch |= color_row(ui, &mut l.rgb);
-                    });
-                });
-            });
-        });
-    });
-    ch
 }
 
 const SLIDER_W: f32 = 240.0;
@@ -377,6 +246,27 @@ fn advice(l: Lang, max: f32, p: Preset) -> &'static str {
     }
 }
 
+/// Fan mode as a small curve: the higher, the louder.
+fn mode_picture(p: &Painter, r: Rect, m: Preset, name: &str, sel: bool) {
+    let plot = Rect::from_min_max(r.min + vec2(16.0, 14.0), pos2(r.right() - 16.0, r.bottom() - 36.0));
+    let at = |t: f32, v: f32| pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * v);
+    let col = if sel { ui::ACCENT } else { ui::TEXT3 };
+    let v: Vec<egui::Pos2> = match m {
+        Preset::Custom => [(0.0, 0.1), (0.3, 0.45), (0.65, 0.35), (1.0, 1.0)].map(|q| at(q.0, q.1)).to_vec(),
+        _ => (0..=16).map(|k| k as f32 / 16.0).map(|t| at(t, (f32::from(fans::curve_percent(&fans::preset_curve(m), 25.0 + 70.0 * t)) - 20.0) / 80.0)).collect(),
+    };
+    match m {
+        Preset::Off => _ = p.text(plot.center(), Align2::CENTER_CENTER, "Auto", FontId::proportional(18.0), col), // the board decides
+        _ => _ = p.add(egui::Shape::line(v.clone(), Stroke::new(2.0, col))),
+    }
+    if m == Preset::Custom {
+        for q in v {
+            p.circle_filled(q, 4.0, col);
+        }
+    }
+    p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if sel { ui::TEXT } else { ui::TEXT2 });
+}
+
 /// Speed and duty of one fan, right-aligned (use inside a right-to-left layout): duty first = rightmost.
 fn fan_values(ui: &mut Ui, l: Lang, f: &fans::FanStatus) {
     let pct = f.percent.map_or_else(|| "BIOS".to_string(), |p| format!("{p} %"));
@@ -398,13 +288,13 @@ impl App {
         let acrylic = ui::enable_backdrop(cc);
         let prefs = config::Prefs::load(&paths.prefs);
         let app = App {
+            logo: cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([64, 64], ICON), egui::TextureOptions::LINEAR),
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
             updates: prefs.updates,
-            gpu: Arc::new(Mutex::new(Gpu::Unknown)),
             update: Arc::new(Mutex::new(Update::Unknown)),
             update_later: false,
-            driver_search: Arc::new(Mutex::new(Search::Idle)),
+            driver_job: driverjob::State::default(),
             driver_skip: HashSet::new(),
             drivers: None,
             sys_worker: None,
@@ -416,6 +306,7 @@ impl App {
             rgb_dirty: HashSet::new(),
             history: History::default(),
             glass: config::load_glass(&paths.config),
+            area: glass::Area::All,
             rgb: config::load_rgb(&paths.rgb).unwrap_or_default(),
             demo,
             glass_d: Debounce::default(),
@@ -440,7 +331,7 @@ impl App {
         if app.updates && !app.demo {
             app.check_update(&cc.egui_ctx);
             let _ = std::fs::remove_file(gpu::file(&app.paths.logs.join("update"))); // 1 GB, left if the window was closed while downloading
-            app.check_gpu(&cc.egui_ctx);
+            app.search_drivers(&cc.egui_ctx, false);
         }
         app
     }
@@ -572,99 +463,13 @@ impl App {
         ];
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
         ui.allocate_rect(row, Sense::hover());
-        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
+        let mark = Rect::from_center_size(row.left_center() + vec2(14.0, 0.0), vec2(28.0, 28.0));
+        ui.painter().image(self.logo.id(), mark, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        ui.painter().text(row.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
         let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw, row.top()), vec2(tw, 40.0))), |ui| {
             ui::segmented(ui, &mut self.tab, &tabs, true);
         });
-    }
-
-    fn tab_glas(&mut self, ui: &mut Ui) {
-        let l = self.lang;
-        let mut ch = false;
-        let cur = Look::detect(&self.glass);
-        card(ui, |ui| {
-            ui.heading(tr(l, "Alles auf einmal", "Everything at once"));
-            ui.label(dim(tr(l, "Taskleiste, Startmenü mit Suche, Einstellungen und Explorer mit einem Klick", "Taskbar, Start menu with search, Settings and File Explorer in one click")));
-            let gap = 8.0;
-            let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for look in Look::ALL {
-                    let (title, desc) = match look {
-                        Look::Original => (tr(l, "Original", "Original"), tr(l, "Wie Windows es liefert", "As Windows ships it")),
-                        Look::Clear => (tr(l, "Klar", "Clear"), tr(l, "Taskleiste durchsichtig, der Rest leichtes Glas", "See-through taskbar, the rest light glass")),
-                        Look::Glass => (tr(l, "Glas", "Glass"), tr(l, "Überall Acryl, Text bleibt gut lesbar", "Acrylic everywhere, text stays readable")),
-                    };
-                    let r = ui::tile(ui, vec2(w, 88.0), 12.0, cur == Some(look), |p, r| {
-                        let col = if cur == Some(look) { ui::TEXT } else { ui::TEXT2 };
-                        p.text(r.left_top() + vec2(16.0, 16.0), Align2::LEFT_TOP, title, FontId::new(16.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
-                        let g = p.layout(desc.to_string(), FontId::proportional(13.0), col, r.width() - 32.0);
-                        p.galley(r.left_top() + vec2(16.0, 40.0), g, col);
-                    });
-                    if r.clicked() && cur != Some(look) {
-                        look.apply(&mut self.glass);
-                        ch = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(4.0);
-        let g = &mut self.glass;
-        ch |= layer_card(ui, l, Area::Taskbar, tr(l, "Taskleiste", "Taskbar"), tr(l, "Die Leiste mit deinen App-Symbolen, auf allen Monitoren", "The bar with your app icons, on every monitor"), &g.taskbar.clone(), &mut g.taskbar, true, |ui| {
-            ui::toggle_end(ui, tr(l, "Trennlinie oben anzeigen", "Show the line on top"), &mut g.line)
-        });
-        ui.add_space(4.0);
-        ch |= layer_card(ui, l, Area::Start, tr(l, "Startmenü", "Start menu"), tr(l, "Öffnet sich mit der Windows-Taste", "Opens with the Windows key"), &g.start.clone(), &mut g.start, g.start_on, |ui| {
-            ui::toggle_end(ui, tr(l, "Startmenü und Suche überhaupt verändern", "Change Start menu and search at all"), &mut g.start_on)
-        });
-        ui.add_space(4.0);
-        let shown = if g.search_follows { g.start } else { g.search };
-        let (on, enabled) = (g.start_on, g.start_on && !g.search_follows);
-        let mut flipped = false;
-        let desc = tr(l, "Erscheint, sobald du im Startmenü tippst, oder mit Windows + S", "Appears as soon as you type in the Start menu, or with Windows + S");
-        ch |= layer_card(ui, l, Area::Search, tr(l, "Suche", "Search"), desc, &shown, &mut g.search, enabled, |ui| {
-            flipped = ui.add_enabled_ui(on, |ui| ui::toggle_end(ui, tr(l, "Suche folgt Startmenü", "Search follows Start menu"), &mut g.search_follows)).inner;
-            flipped
-        });
-        if flipped {
-            g.search = g.start; // unticking starts from the Start menu look
-        }
-        ui.add_space(4.0);
-        // Without own keys the Settings window shows (and gets) the Start menu look; the first edit makes it its own.
-        if g.settings_follows {
-            g.settings = g.start;
-        }
-        let before = g.settings;
-        let desc = tr(l, "Das Fenster Einstellungen, öffnet mit Windows + I", "The Settings window, opens with Windows + I");
-        let on = g.settings_on;
-        let mut sch = g.settings;
-        let changed = layer_card(ui, l, Area::Settings, tr(l, "Windows-Einstellungen", "Windows Settings"), desc, &before, &mut sch, on, |ui| {
-            ui::toggle_end(ui, tr(l, "Einstellungen verändern", "Change Settings window"), &mut g.settings_on)
-        });
-        if sch != before {
-            g.settings = sch;
-            g.settings_follows = false;
-        }
-        ch |= changed || g.settings_on != on;
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // Windows decides strength and colour here, the picture only shows "glass" or "original".
-                let look = Layer { mode: if g.explorer_on { Mode::Acrylic } else { Mode::Default }, rgb: [0, 0, 0], alpha: 64 };
-                schematic(ui, Area::Explorer, &look, g.explorer_on);
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.heading(tr(l, "Datei-Explorer", "File Explorer"));
-                    ui.label(dim(tr(l, "Deine Ordnerfenster, öffnen mit Windows + E", "Your folder windows, open with Windows + E")));
-                    ui.horizontal(|ui| ch |= ui::toggle_end(ui, tr(l, "Tab- und Adressleiste aus Glas", "Glass tab strip and address bar"), &mut g.explorer_on));
-                    ui.label(dim(tr(l, "Die Dateiliste bleibt wie sie ist", "The file list stays as it is")));
-                });
-            });
-        });
-        if ch {
-            self.glass_d.poke();
-        }
     }
 
     /// Card with ONE sentence and at most one button; shows the progress / failure of the background job instead.
@@ -774,22 +579,26 @@ impl App {
         let l = self.lang;
         let mut ch = false;
         card(ui, |ui| {
-            ui.heading(tr(l, "Modus", "Mode"));
             let items = [
-                (Preset::Off, tr(l, "BIOS (Standard)", "BIOS (default)")),
+                (Preset::Off, tr(l, "BIOS", "BIOS")),
                 (Preset::Quiet, tr(l, "Leise", "Quiet")),
                 (Preset::Normal, "Normal"),
                 (Preset::Full, tr(l, "Volle Leistung", "Full power")),
                 (Preset::Custom, tr(l, "Eigene Kurve", "Custom curve")),
             ];
-            ch |= ui::segmented(ui, &mut self.fan.preset, &items, false);
-            ui.label(dim(match self.fan.preset {
-                Preset::Off => tr(l, "Das BIOS regelt die Lüfter, Prismglas ändert nichts", "The BIOS controls the fans, Prismglas changes nothing"),
-                Preset::Quiet => tr(l, "Lüfter bleiben bei niedriger Last sehr leise", "Fans stay very quiet at low load"),
-                Preset::Normal => tr(l, "Ausgewogen zwischen Lautstärke und Kühlung", "Balanced between noise and cooling"),
-                Preset::Full => tr(l, "Alle Lüfter drehen mit 100 %", "All fans run at 100 %"),
-                Preset::Custom => tr(l, "Punkte ziehen, Start ist Normal, Mindestdrehzahl 20 %", "Drag the points, starts from Normal, minimum speed 20 %"),
-            }));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let w = ((ui.available_width() - 32.0) / 5.0).floor();
+                for (p, name) in items {
+                    let sel = self.fan.preset == p;
+                    let r = ui::tile(ui, vec2(w, 88.0), 12.0, sel, |pt, r| mode_picture(pt, r, p, name, sel));
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, name));
+                    if r.clicked() && !sel {
+                        self.fan.preset = p;
+                        ch = true;
+                    }
+                }
+            });
             if let Some(e) = self.fan_err.as_deref().or(snap.error.as_ref().map(|(de, en)| if l == Lang::De { de.as_str() } else { en.as_str() })) {
                 ui.colored_label(ui::ERR, e);
             }
@@ -802,7 +611,7 @@ impl App {
         } else if self.fan.preset != Preset::Custom {
             if self.fan.preset != Preset::Off {
                 card(ui, |ui| {
-                    ui.heading(tr(l, "So folgen die Lüfter der Temperatur", "How the fans follow the temperature"));
+                    ui.heading(tr(l, "Lüfterkurve", "Fan curve"));
                     ui::curve_plot(ui, &mut fans::preset_curve(self.fan.preset), false, snap.temp, self.history.temp_range());
                 });
                 ui.add_space(4.0);
@@ -922,27 +731,8 @@ impl Drop for App {
     }
 }
 
-/// 64x64 straight-alpha RGBA window icon: flat accent-blue rounded square with a white glass pane outline (no gradient).
-pub fn icon_rgba(n: usize) -> Vec<u8> {
-    let nf = n as f32;
-    let c = nf / 2.0;
-    // Signed distance to a centered rounded square (half size `h`, corner radius `r`); < 0 inside.
-    let sdf = |px: f32, py: f32, h: f32, r: f32| {
-        let (qx, qy) = (px.abs() - (h - r), py.abs() - (h - r));
-        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
-    };
-    let mut out = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            let (px, py) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            let cover = (0.5 - sdf(px, py, c - nf * 0.0625, nf * 0.22)).clamp(0.0, 1.0);
-            let pane = (0.5 - (sdf(px, py, nf * 0.27, nf * 0.09).abs() - nf * 0.03)).clamp(0.0, 1.0) * 0.92;
-            let ch = |a: u8| (f32::from(a) + (255.0 - f32::from(a)) * pane) as u8;
-            out.extend([ch(ui::ACCENT.r()), ch(ui::ACCENT.g()), ch(ui::ACCENT.b()), (cover * 255.0) as u8]);
-        }
-    }
-    out
-}
+/// Window icon: 64x64 RGBA of `assets/logo.svg`.
+pub const ICON: &[u8] = include_bytes!("../../assets/icon64.rgba");
 
 #[cfg(test)]
 mod tests {
@@ -950,10 +740,7 @@ mod tests {
 
     #[test]
     fn icon_and_hue() {
-        let px = icon_rgba(64);
-        assert_eq!(px.len(), 64 * 64 * 4);
-        assert_eq!(px[3], 0, "corner transparent");
-        assert!(px[(32 * 64 + 32) * 4 + 3] >= 225, "center opaque");
+        assert_eq!((ICON.len(), ICON[3], ICON[(32 * 64 + 32) * 4 + 3]), (64 * 64 * 4, 0, 255), "corner transparent, center opaque");
         assert_eq!(hue(0.0), Color32::from_rgb(255, 0, 0));
         assert_eq!(hue(1.0 / 3.0), Color32::from_rgb(0, 255, 0));
     }
@@ -999,20 +786,20 @@ mod tests {
                 run(app, e);
             }
         };
-        click(&mut app, 592.0, 442.0);
+        click(&mut app, 592.0, 412.0);
         assert_eq!(app.sel_zone.as_deref(), Some("D_LED1"));
-        click(&mut app, 400.0, 598.0);
+        click(&mut app, 400.0, 568.0);
         assert!(app.blink.is_some(), "blinks");
-        click(&mut app, 266.0, 525.0);
+        click(&mut app, 266.0, 495.0);
         assert!(app.blink.is_none());
         let key = "B760 GAMING X DDR4";
         assert_eq!(app.rgb.device(key).unwrap().zone("D_LED1").unwrap().place, Some(Place::Front));
-        click(&mut app, 772.0, 785.0);
+        click(&mut app, 772.0, 755.0);
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light_of("D_LED1").kind, d.light_of("LED_C1").kind), (Kind::Rainbow, Kind::Static), "only this connector");
-        click(&mut app, 592.0, 406.0);
+        click(&mut app, 592.0, 376.0);
         assert_eq!(app.sel_zone, None);
-        click(&mut app, 80.0, 785.0);
+        click(&mut app, 80.0, 755.0);
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light.kind, d.light_of("D_LED1").kind), (Kind::Off, Kind::Off), "everything means everything");
         app.flush_rgb();

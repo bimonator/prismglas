@@ -1,5 +1,5 @@
-//! `explorer=on`: acrylic tab strip and address bar for File Explorer windows. Only the documented DWM window
-//! attribute is set from outside, nothing is loaded into Explorer. Command bar and file list paint opaque (see NOTES.md).
+//! Acrylic backdrop for File Explorer windows, set from outside through the documented DWM window attribute. It shows at the tab strip
+//! and address bar; the rest of the window is made transparent by the DLL (`glasleiste-tap/src/folder.rs`, `winui.rs`).
 //! Also keeps the glass of these windows and of the Settings window while another window has the focus (`keep_glass`).
 
 use std::path::{Path, PathBuf};

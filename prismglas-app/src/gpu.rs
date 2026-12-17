@@ -1,7 +1,6 @@
 //! NVIDIA graphics driver without the website: asks NVIDIA's own driver search, downloads the installer, checks its signature
-//! and opens it. The user clicks through NVIDIA's installer, which also shows its licence.
+//! and runs it without any window of its own.
 
-use crate::fansvc::{elevated, Job};
 use crate::lightsetup::{run, system_tool, CREATE_NO_WINDOW};
 use prismglas_fan::state::json_get;
 use prismglas_sys::drivers::{self, Class, Driver};
@@ -9,7 +8,6 @@ use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -18,33 +16,6 @@ pub struct Release {
     url: String,
     /// "1.04 GB"
     pub size: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Gpu {
-    Unknown,
-    Checking,
-    Current,
-    Available(Release),
-    Downloading(Release),
-    /// NVIDIA's installer is open.
-    Installing,
-    Installed,
-    /// NVIDIA does not answer or does not know the card.
-    Unreachable,
-    Declined,
-    /// Download broken or not signed by NVIDIA: nothing was started.
-    Failed,
-}
-
-pub type GpuState = Arc<Mutex<Gpu>>;
-
-pub fn get(s: &GpuState) -> Gpu {
-    s.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn set(s: &GpuState, g: Gpu) {
-    *s.lock().unwrap_or_else(|e| e.into_inner()) = g;
 }
 
 pub fn card(list: &[Driver]) -> Option<&Driver> {
@@ -63,26 +34,21 @@ fn number(v: &str) -> Option<u32> {
     (a.len() == 3 && b.len() == 2 && [a, b].iter().all(|p| p.bytes().all(|c| c.is_ascii_digit()))).then(|| format!("{a}{b}").parse().ok())?
 }
 
-pub fn check(st: &GpuState, repaint: impl Fn() + Send + 'static) {
-    set(st, Gpu::Checking);
-    let st = st.clone();
-    std::thread::spawn(move || {
-        set(&st, look());
-        repaint();
-    });
-}
-
-fn look() -> Gpu {
+/// The latest driver if it is newer than the installed one. `None` = NVIDIA does not answer or does not know the card.
+pub fn look() -> Option<Option<Release>> {
     let list = drivers::installed();
-    let Some(d) = card(&list) else { return Gpu::Unreachable };
-    let Some((series, product)) = get_url("https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3").and_then(|x| product(&x, &d.name)) else { return Gpu::Unreachable };
+    let d = card(&list)?;
+    let (series, product) = product(&get_url("https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3")?, &d.name)?;
     // 135 = Windows 11, dch=1 = the kind of driver Windows has used since 2018.
     let url = format!("https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php?func=DriverManualLookup&psfid={series}&pfid={product}&osID=135&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1&upCRD=0&qnf=0&sort1=0&numberOfResults=1");
-    match (get_url(&url).and_then(|j| release(&j)), installed(&d.version)) {
-        (Some(r), Some(have)) if number(&r.version).is_some_and(|n| n > have) => Gpu::Available(r),
-        (Some(_), Some(_)) => Gpu::Current,
-        _ => Gpu::Unreachable,
-    }
+    let r = release(&get_url(&url)?)?;
+    let have = installed(&d.version)?;
+    Some((number(&r.version)? > have).then_some(r))
+}
+
+/// Is `r` (or something newer) installed now?
+pub fn arrived(r: &Release) -> bool {
+    card(&drivers::installed()).and_then(|d| installed(&d.version)) >= number(&r.version)
 }
 
 fn get_url(url: &str) -> Option<String> {
@@ -114,31 +80,24 @@ pub fn file(dir: &Path) -> PathBuf {
     dir.join("nvidia-driver.exe")
 }
 
-pub fn install(st: &GpuState, r: Release, dir: PathBuf, repaint: impl Fn() + Send + 'static) {
-    set(st, Gpu::Downloading(r.clone()));
-    let st = st.clone();
-    std::thread::spawn(move || {
-        let f = file(&dir);
-        let g = if fetch(&r, &dir, &f) {
-            set(&st, Gpu::Installing);
-            repaint();
-            match elevated(&f, "", u32::MAX) {
-                Err(Job::Declined) => Gpu::Declined,
-                Err(_) => Gpu::Failed,
-                // The exit code says little; the installed version tells whether it worked.
-                Ok(_) if card(&drivers::installed()).and_then(|d| installed(&d.version)) >= number(&r.version) => Gpu::Installed,
-                Ok(_) => Gpu::Available(r),
-            }
-        } else {
-            Gpu::Failed
-        };
-        let _ = std::fs::remove_file(&f); // 1 GB
-        set(&st, g);
-        repaint();
-    });
+/// The elevated side: copies the download to a folder only administrators can write to, checks the signature of that copy and runs it.
+/// So nobody can swap the file between check and start. `Ok(true)` = restart needed.
+pub fn install_elevated(download: &Path) -> Result<bool, ()> {
+    let dir = prismglas_fan::program_files().ok_or(())?.join("Prismglas");
+    std::fs::create_dir_all(&dir).map_err(|_| ())?;
+    let f = dir.join("nvidia-driver.exe");
+    let ok = std::fs::copy(download, &f).is_ok() && signed_by_nvidia(&f);
+    // Silent, and it never restarts the PC on its own. NVIDIA's codes: 0 = done, 1 = done, restart needed.
+    let code = if ok { Command::new(&f).args(["-s", "-noreboot"]).status().ok().and_then(|s| s.code()) } else { None };
+    let _ = std::fs::remove_file(&f);
+    match code {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(()),
+    }
 }
 
-fn fetch(r: &Release, dir: &Path, f: &Path) -> bool {
+pub fn fetch(r: &Release, dir: &Path, f: &Path) -> bool {
     let o = OsStr::new;
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::remove_file(f);
@@ -192,6 +151,7 @@ mod tests {
 
     #[test]
     fn unsigned_is_refused() {
+        assert!(install_elevated(Path::new(r"C:\no\such\file.exe")).is_err());
         assert!(!signed_by_nvidia(&std::env::current_exe().unwrap()));
         assert!(!signed_by_nvidia(Path::new(r"C:\Windows\System32\curl.exe"))); // signed, but by Microsoft
     }

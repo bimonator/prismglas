@@ -193,7 +193,6 @@ impl App {
                     pick = Some(d.index);
                 }
             }
-            ui.label(dim(tr(l, "Maus, Tastatur, Headset und Speicher erscheinen hier von selbst, wenn sich ihr Licht steuern lässt", "Mouse, keyboard, headset and memory show up here by themselves if their light can be controlled")));
         });
         if let Some(i) = pick {
             if self.blink.is_some() {
@@ -262,7 +261,6 @@ impl App {
                     }
                     ui.add_space(4.0);
                     let Some(z) = self.sel_zone.as_ref().and_then(|n| zones.iter().find(|z| z.name == *n)) else {
-                        ui.label(dim(tr(l, "Wähle einen Anschluss, um nur ihn zu ändern und ihm einen Platz zu geben", "Pick a connector to change only that one and to give it a place")));
                         return;
                     };
                     ui.horizontal(|ui| {

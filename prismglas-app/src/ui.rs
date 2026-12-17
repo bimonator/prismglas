@@ -394,6 +394,91 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     resp
 }
 
+/// Line icons, drawn on a 24 x 24 grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Check,
+    Warn,
+    Download,
+    Screen,
+    Sound,
+    Wifi,
+    Chip,
+    Board,
+    Disk,
+    Battery,
+}
+
+pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let (p, s) = (ui.painter(), Stroke::new(1.5, c));
+    let at = |x: f32, y: f32| rect.min + vec2(x, y);
+    let line = |v: &[(f32, f32)]| _ = p.add(Shape::line(v.iter().map(|q| at(q.0, q.1)).collect(), s));
+    let frame = |x: f32, y: f32, w: f32, h: f32, r: f32| _ = p.rect_stroke(Rect::from_min_size(at(x, y), vec2(w, h)), r, s, StrokeKind::Middle);
+    let arc = |x: f32, y: f32, r: f32, a: f32, b: f32| {
+        let v: Vec<(f32, f32)> = (0..=12).map(|k| (a + (b - a) * k as f32 / 12.0).to_radians()).map(|t| (x + r * t.cos(), y + r * t.sin())).collect();
+        line(&v);
+    };
+    match i {
+        Icon::Check => {
+            p.circle_stroke(at(12.0, 12.0), 9.0, s);
+            line(&[(8.0, 12.5), (11.0, 15.5), (16.0, 9.5)]);
+        }
+        Icon::Warn => {
+            p.circle_stroke(at(12.0, 12.0), 9.0, s);
+            line(&[(12.0, 7.5), (12.0, 13.0)]);
+            p.circle_filled(at(12.0, 16.0), 1.0, c);
+        }
+        Icon::Download => {
+            line(&[(12.0, 4.0), (12.0, 15.0)]);
+            line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
+            line(&[(4.0, 16.0), (4.0, 20.0), (20.0, 20.0), (20.0, 16.0)]);
+        }
+        Icon::Screen => {
+            frame(3.0, 4.0, 18.0, 12.0, 2.0);
+            line(&[(12.0, 16.0), (12.0, 20.0)]);
+            line(&[(8.0, 20.0), (16.0, 20.0)]);
+        }
+        Icon::Sound => {
+            line(&[(4.0, 9.5), (4.0, 14.5), (7.5, 14.5), (12.0, 18.5), (12.0, 5.5), (7.5, 9.5), (4.0, 9.5)]);
+            arc(12.0, 12.0, 4.0, -50.0, 50.0);
+            arc(12.0, 12.0, 8.0, -50.0, 50.0);
+        }
+        Icon::Wifi => {
+            for r in [4.5, 8.5, 12.5] {
+                arc(12.0, 18.5, r, -135.0, -45.0);
+            }
+            p.circle_filled(at(12.0, 18.5), 1.5, c);
+        }
+        Icon::Chip => {
+            frame(6.5, 6.5, 11.0, 11.0, 2.0);
+            for k in [9.0, 12.0, 15.0] {
+                line(&[(k, 3.0), (k, 6.5)]);
+                line(&[(k, 17.5), (k, 21.0)]);
+                line(&[(3.0, k), (6.5, k)]);
+                line(&[(17.5, k), (21.0, k)]);
+            }
+        }
+        Icon::Board => {
+            frame(4.0, 3.0, 16.0, 18.0, 2.0);
+            frame(7.5, 6.5, 5.0, 5.0, 1.0);
+            line(&[(16.0, 6.0), (16.0, 12.0)]);
+            line(&[(7.5, 15.0), (16.0, 15.0)]);
+            line(&[(7.5, 18.0), (16.0, 18.0)]);
+        }
+        Icon::Disk => {
+            frame(3.0, 7.0, 18.0, 10.0, 2.0);
+            line(&[(6.5, 12.0), (12.0, 12.0)]);
+            p.circle_filled(at(17.0, 12.0), 1.25, c);
+        }
+        Icon::Battery => {
+            frame(3.0, 7.5, 15.5, 9.0, 2.0);
+            line(&[(21.0, 10.5), (21.0, 13.5)]);
+            p.rect_filled(Rect::from_min_size(at(5.5, 10.0), vec2(7.0, 4.0)), 1, c);
+        }
+    }
+}
+
 /// Thin horizontal bar, `v` 0..=1; `bad` = needs attention.
 pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());

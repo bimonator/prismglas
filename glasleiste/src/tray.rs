@@ -1,19 +1,15 @@
 //! Tray icon of the starter: hidden top-level window on its own thread (a message-only window would not
 //! get the `TaskbarCreated` broadcast). Double click / "Einstellungen" starts `prismglas.exe` (fallback `glasleiste-settings.exe`),
 //! "Beenden" ends the whole starter (the DLL then restores the original taskbar).
-//! The icon is drawn at runtime, no asset.
+//! The icon is the one of the exe (`assets/prismglas.ico`, see build.rs).
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -22,7 +18,6 @@ const WM_TRAY: u32 = WM_APP + 1;
 const ID_SETTINGS: usize = 1;
 const ID_EXIT: usize = 2;
 const RETRY_TIMER: usize = 1;
-const ICON_SIZE: usize = 32;
 
 /// `--config` of the starter, handed on to the settings app.
 static CONFIG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -50,11 +45,10 @@ pub fn run_loop(config: Option<PathBuf>) {
             eprintln!("glasleiste: tray: RegisterClassW failed");
             return;
         }
-        let Some(icon) = make_icon() else {
-            eprintln!("glasleiste: tray: icon creation failed");
-            return;
-        };
-        ICON.store(icon.0 as isize, SeqCst);
+        // Icon 1 of this exe in the size of the tray; built without windres there is none, then the plain Windows one.
+        let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        let own = LoadImageW(Some(hinst.into()), PCWSTR(1 as _), IMAGE_ICON, w, h, LR_DEFAULTCOLOR).map(|i| i.0);
+        ICON.store(own.or_else(|_| LoadIconW(None, IDI_APPLICATION).map(|i| i.0)).unwrap_or_default() as isize, SeqCst);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), SeqCst);
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -104,7 +98,7 @@ fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: HICON(ICON.load(SeqCst) as *mut c_void),
         ..Default::default()
     };
-    for (d, s) in n.szTip.iter_mut().zip("Glasleiste".encode_utf16()) {
+    for (d, s) in n.szTip.iter_mut().zip("Prismglas".encode_utf16()) {
         *d = s;
     }
     n
@@ -184,85 +178,4 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
-}
-
-/// Premultiplied BGRA (0xAARRGGBB) of a rounded, bluish glass square: vertical gradient, gloss on the
-/// upper half, light rim, anti-aliased edge.
-fn icon_pixels(n: usize) -> Vec<u32> {
-    let nf = n as f32;
-    let c = nf / 2.0;
-    let half = c - nf * 0.0625; // margin
-    let radius = nf * 0.28;
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let mut out = Vec::with_capacity(n * n);
-    for y in 0..n {
-        for x in 0..n {
-            let (px, py) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            // signed distance to the rounded rectangle (negative inside)
-            let (qx, qy) = (px.abs() - (half - radius), py.abs() - (half - radius));
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-            let cover = (0.5 - d).clamp(0.0, 1.0);
-            let t = y as f32 / nf;
-            let gloss = ((0.45 - t) / 0.45).max(0.0) * 0.30;
-            let rim = ((d + nf * 0.07) / (nf * 0.07)).clamp(0.0, 1.0) * 0.75;
-            let ch = |top: f32, bottom: f32, edge: f32| {
-                let v = mix(mix(top, bottom, t), 255.0, gloss);
-                mix(v, edge, rim)
-            };
-            let (r, g, b) = (ch(120.0, 40.0, 215.0), ch(190.0, 105.0, 235.0), ch(255.0, 220.0, 255.0));
-            let a = cover * mix(225.0, 255.0, rim);
-            let p = |v: f32| (v * a / 255.0 + 0.5) as u32;
-            out.push((a.round() as u32) << 24 | p(r) << 16 | p(g) << 8 | p(b));
-        }
-    }
-    out
-}
-
-fn make_icon() -> Option<HICON> {
-    let px = icon_pixels(ICON_SIZE);
-    let bi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: ICON_SIZE as i32,
-            biHeight: -(ICON_SIZE as i32), // top-down
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits: *mut c_void = null_mut();
-    // SAFETY: the DIB section owns `ICON_SIZE`^2 u32 at `bits`; we write exactly that many. Both
-    // bitmaps are deleted after CreateIconIndirect copied them.
-    unsafe {
-        let color = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-        if bits.is_null() {
-            let _ = DeleteObject(HGDIOBJ(color.0));
-            return None;
-        }
-        std::ptr::copy_nonoverlapping(px.as_ptr(), bits.cast::<u32>(), px.len());
-        let mask = CreateBitmap(ICON_SIZE as i32, ICON_SIZE as i32, 1, 1, None); // all 0 = opaque, alpha rules
-        let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-        let icon = CreateIconIndirect(&info).ok();
-        let _ = DeleteObject(HGDIOBJ(color.0));
-        let _ = DeleteObject(HGDIOBJ(mask.0));
-        icon
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icon_shape() {
-        let n = ICON_SIZE;
-        let px = icon_pixels(n);
-        assert_eq!(px.len(), n * n);
-        assert_eq!(px[0] >> 24, 0, "corner transparent");
-        assert!(px[n / 2 * n + n / 2] >> 24 >= 225, "center opaque");
-        // premultiplied: no channel above alpha
-        assert!(px.iter().all(|&p| (p >> 16 & 0xff) <= p >> 24 && (p >> 8 & 0xff) <= p >> 24 && (p & 0xff) <= p >> 24));
-    }
 }

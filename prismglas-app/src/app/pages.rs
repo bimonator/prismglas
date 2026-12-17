@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::Prefs;
-use crate::sysinfo::{self, Battery};
+use crate::sysinfo::Battery;
 use crate::update;
 use prismglas_sys::{disks::Disk, drivers};
 
@@ -28,11 +28,11 @@ fn verdict(d: &Disk) -> Verdict {
 
 fn verdict_text(l: Lang, v: Verdict) -> &'static str {
     match v {
-        Verdict::Good => tr(l, "Alles in Ordnung", "All good"),
-        Verdict::Hot => tr(l, "Zu warm, mehr Luft am Laufwerk hilft", "Too warm, more air around the drive helps"),
-        Verdict::Worn => tr(l, "Fast verbraucht, bald ersetzen", "Nearly worn out, replace it soon"),
-        Verdict::Failing => tr(l, "Meldet einen Fehler, sichere jetzt deine Daten", "Reports a fault, back up your data now"),
-        Verdict::Unknown => tr(l, "Gibt seinen Zustand nicht preis", "Does not report its health"),
+        Verdict::Good => tr(l, "Gesund", "Healthy"),
+        Verdict::Hot => tr(l, "Zu warm", "Too warm"),
+        Verdict::Worn => tr(l, "Bald ersetzen", "Replace soon"),
+        Verdict::Failing => tr(l, "Defekt, jetzt Daten sichern", "Failing, back up your data now"),
+        Verdict::Unknown => tr(l, "Zustand unbekannt", "Health unknown"),
     }
 }
 
@@ -43,6 +43,15 @@ fn bytes(n: u64) -> String {
         1_000_000..1_000_000_000 => format!("{} MB", n / 1_000_000),
         1_000_000_000..1_000_000_000_000 => format!("{} GB", n / 1_000_000_000),
         _ => format!("{:.1} TB", n as f64 / 1e12),
+    }
+}
+
+fn class_icon(c: drivers::Class) -> ui::Icon {
+    match c {
+        drivers::Class::Graphics => ui::Icon::Screen,
+        drivers::Class::Audio => ui::Icon::Sound,
+        drivers::Class::Network | drivers::Class::Bluetooth => ui::Icon::Wifi,
+        drivers::Class::Chipset => ui::Icon::Chip,
     }
 }
 
@@ -69,8 +78,9 @@ impl App {
             ui.add_space(4.0);
         }
         self.update_popup(ui.ctx());
-        if matches!(gpu::get(&self.gpu), Gpu::Available(_) | Gpu::Downloading(_) | Gpu::Installing) {
-            self.gpu_card(ui);
+        let d = driverjob::get(&self.driver_job);
+        if d.nvidia.is_some() && matches!(d.step, Step::Ready | Step::Downloading | Step::Installing) {
+            self.driver_job_card(ui);
             ui.add_space(4.0);
         }
         self.temperature_card(ui);
@@ -88,8 +98,11 @@ impl App {
         let l = self.lang;
         let Some(r) = self.sys.as_ref().map(|s| &s.rivals).filter(|r| !r.is_empty()) else { return };
         card(ui, |ui| {
-            ui.heading(format!("{} {}", r.join(", "), tr(l, "läuft gleichzeitig", "is running too")));
-            ui.label(tr(l, "Steuert dieselben Lüfter und Lichter wie Prismglas, beide überschreiben sich gegenseitig. Benutze nur eins davon.", "Controls the same fans and lights as Prismglas, so they keep overwriting each other. Use only one of them."));
+            ui.horizontal(|ui| {
+                ui::icon(ui, ui::Icon::Warn, ui::ERR);
+                ui.heading(format!("{} {}", r.join(", "), tr(l, "läuft gleichzeitig", "is running too")));
+            });
+            ui.label(tr(l, "Stört sich mit Prismglas, benutze nur eins von beiden", "Gets in the way of Prismglas, use only one of them"));
         });
         ui.add_space(4.0);
     }
@@ -101,6 +114,7 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let letters: String = d.letters.iter().map(|c| format!("{c}:  ")).collect();
+                ui::icon(ui, ui::Icon::Disk, ui::TEXT2);
                 ui.heading(format!("{letters}{}", d.model));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(egui::RichText::new(verdict_text(l, v)).color(if bad { ui::ERR } else { ui::TEXT2 }));
@@ -135,6 +149,7 @@ impl App {
         let mut ch = false;
         card(ui, |ui| {
             ui.horizontal(|ui| {
+                ui::icon(ui, ui::Icon::Battery, ui::TEXT2);
                 ui.heading(tr(l, "Akkus", "Batteries"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ch = ui::toggle_end(ui, tr(l, "In der Taskleiste zeigen", "Show in the taskbar"), &mut self.glass.battery));
             });
@@ -164,156 +179,151 @@ impl App {
 
     pub(super) fn tab_drivers(&mut self, ui: &mut Ui) {
         let l = self.lang;
+        let d = driverjob::get(&self.driver_job);
+        if !d.full && matches!(d.step, Step::Idle | Step::Ready) && !self.demo {
+            self.search_drivers(ui.ctx(), true);
+        }
+        self.driver_job_card(ui);
+        ui.add_space(4.0);
         let (board, list) = self.drivers.get_or_insert_with(|| (drivers::board(), drivers::installed())).clone();
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(&board.model);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::pill_button(ui, tr(l, "Seite des Herstellers", "Maker's website"), false, 0.0).clicked() {
-                        open_url(&drivers::support_url(&board));
-                    }
-                });
-            });
-            ui.label(dim(&format!("{}, BIOS {}, {}", board.maker, board.bios, board.bios_date)));
-        });
-        ui.add_space(4.0);
-        if gpu::card(&list).is_some() {
-            if gpu::get(&self.gpu) == Gpu::Unknown {
-                self.check_gpu(ui.ctx());
-            }
-            self.gpu_card(ui);
-            ui.add_space(4.0);
-        }
-        self.driver_updates(ui);
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.heading(tr(l, "Installierte Treiber", "Installed drivers"));
+            ui.heading(tr(l, "Installiert", "Installed"));
             for d in &list {
                 ui.horizontal(|ui| {
+                    ui::icon(ui, class_icon(d.class), ui::TEXT2);
                     ui.label(&d.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(url) = drivers::gpu_url(&d.name).filter(|_| d.class == drivers::Class::Graphics && gpu::card(&list).is_none()) {
+                        // Intel dates its chipset drivers 1968 on purpose, so that they never look newer than others.
+                        let date = if d.date.as_str() < "1990" { String::new() } else { format!(", {}", d.date) };
+                        ui.label(dim(&format!("{}{date}", d.version)));
+                        // AMD and Intel have no public list of their drivers: Windows Update brings them, the newest ones are on their site.
+                        if let Some(url) = drivers::gpu_url(&d.name).filter(|_| d.class == drivers::Class::Graphics && !d.name.starts_with("NVIDIA")) {
                             if ui::pill_button(ui, tr(l, "Neuesten holen", "Get the latest"), false, 0.0).clicked() {
                                 open_url(url);
                             }
                         }
-                        // Intel dates its chipset drivers 1968 on purpose, so that they never look newer than others.
-                        let date = if d.date.as_str() < "1990" { String::new() } else { format!(", {}", d.date) };
-                        ui.label(dim(&format!("{}{date}", d.version)));
                     });
                 });
             }
         });
-    }
-
-    pub(super) fn check_gpu(&self, ctx: &egui::Context) {
-        let ctx = ctx.clone();
-        gpu::check(&self.gpu, move || ctx.request_repaint());
-    }
-
-    fn gpu_card(&mut self, ui: &mut Ui) {
-        let l = self.lang;
-        let st = gpu::get(&self.gpu);
-        let dir = self.paths.logs.join("update");
-        let (mut go, mut check) = (None, false);
+        ui.add_space(4.0);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(match &st {
-                    Gpu::Available(r) | Gpu::Downloading(r) => format!("{} {}", tr(l, "NVIDIA-Grafiktreiber", "NVIDIA graphics driver"), r.version),
-                    _ => tr(l, "NVIDIA-Grafiktreiber", "NVIDIA graphics driver").into(),
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &st {
-                    Gpu::Available(r) => {
-                        if ui::pill_button(ui, tr(l, "Laden und installieren", "Download and install"), true, 0.0).clicked() {
-                            go = Some(r.clone());
-                        }
+                ui::icon(ui, ui::Icon::Board, ui::TEXT2);
+                ui.label(&board.model);
+                ui.label(dim(&format!("BIOS {}, {}", board.bios, board.bios_date)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui::pill_button(ui, tr(l, "Hersteller-Seite", "Maker's website"), false, 0.0).clicked() {
+                        open_url(&drivers::support_url(&board));
                     }
-                    Gpu::Unknown | Gpu::Checking | Gpu::Downloading(_) | Gpu::Installing => {}
-                    _ => check = ui::pill_button(ui, tr(l, "Erneut suchen", "Check again"), false, 0.0).clicked(),
                 });
             });
-            let t = match &st {
-                Gpu::Unknown | Gpu::Checking => tr(l, "Fragt NVIDIA nach dem neuesten Treiber", "Asking NVIDIA for the latest driver").into(),
-                Gpu::Current => tr(l, "Du hast den neuesten Treiber", "You have the latest driver").into(),
-                Gpu::Available(r) => format!("{} {}. {}", tr(l, "Direkt von NVIDIA,", "Straight from NVIDIA,"), r.size, tr(l, "Danach öffnet sich das Installationsprogramm von NVIDIA.", "NVIDIA's installer opens afterwards.")),
-                Gpu::Downloading(r) => {
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
-                    let done = std::fs::metadata(gpu::file(&dir)).map_or(0, |m| m.len());
-                    format!("{}: {} {} {}", tr(l, "Wird geladen", "Downloading"), bytes(done), tr(l, "von", "of"), r.size)
-                }
-                Gpu::Installing => tr(l, "Folge dem Fenster von NVIDIA. Der Bildschirm kann kurz schwarz werden.", "Follow NVIDIA's window. The screen may go black briefly.").into(),
-                Gpu::Installed => tr(l, "Installiert, fertig", "Installed, all done").into(),
-                Gpu::Unreachable => tr(l, "NVIDIA antwortet gerade nicht", "NVIDIA does not answer right now").into(),
-                Gpu::Declined => tr(l, "Abgebrochen, es wurde nichts verändert", "Cancelled, nothing was changed").into(),
-                Gpu::Failed => tr(l, "Der Download hat nicht geklappt, es wurde nichts verändert", "The download failed, nothing was changed").to_string(),
-            };
-            ui.label(egui::RichText::new(t).color(if st == Gpu::Failed { ui::ERR } else { ui::TEXT2 }));
         });
-        if st == Gpu::Installed {
-            self.drivers = None; // read the new version
-        }
-        if check {
-            self.check_gpu(ui.ctx());
-        }
-        if let Some(r) = go {
-            let ctx = ui.ctx().clone();
-            gpu::install(&self.gpu, r, dir, move || ctx.request_repaint());
-        }
     }
 
-    fn driver_updates(&mut self, ui: &mut Ui) {
+    pub(super) fn search_drivers(&self, ctx: &egui::Context, full: bool) {
+        let ctx = ctx.clone();
+        driverjob::search(&self.driver_job, full, move || ctx.request_repaint());
+    }
+
+    /// State in one line, one button for everything, below it what is new.
+    fn driver_job_card(&mut self, ui: &mut Ui) {
         let l = self.lang;
-        let st = sysinfo::search_state(&self.driver_search);
-        let (mut search, mut install) = (false, None);
+        let d = driverjob::get(&self.driver_job);
+        let dir = self.paths.logs.join("update");
+        let skip = &mut self.driver_skip;
+        let nvidia = d.nvidia.clone().filter(|r| !skip.contains(&r.version));
+        let ids: Vec<String> = d.windows.iter().filter(|u| !skip.contains(&u.id)).map(|u| u.id.clone()).collect();
+        let (n, all) = (ids.len() + usize::from(nvidia.is_some()), d.windows.len() + usize::from(d.nvidia.is_some()));
+        let (title, note) = match d.step {
+            Step::Idle | Step::Searching => (tr(l, "Suche nach Treibern", "Looking for drivers").into(), ""),
+            Step::Ready if all > 0 => (if all == 1 { tr(l, "1 neuer Treiber", "1 new driver").into() } else { format!("{all} {}", tr(l, "neue Treiber", "new drivers")) }, ""),
+            Step::Ready => match d.windows_error {
+                None if d.nvidia_silent => (tr(l, "NVIDIA antwortet gerade nicht", "NVIDIA does not answer right now").into(), ""),
+                None => (tr(l, "Alles aktuell", "Everything up to date").into(), ""),
+                Some(drivers::Fail::Offline) => (tr(l, "Kein Internet", "No internet").into(), ""),
+                Some(drivers::Fail::Blocked) => (tr(l, "Windows Update ist abgeschaltet", "Windows Update is turned off").into(), ""),
+                Some(drivers::Fail::Other(_)) => (tr(l, "Windows Update antwortet gerade nicht", "Windows Update does not answer right now").into(), ""),
+            },
+            Step::Downloading => (tr(l, "Wird geladen", "Downloading").into(), ""),
+            Step::Installing => (tr(l, "Wird installiert", "Installing").into(), tr(l, "Lass den PC an. Der Bildschirm kann kurz schwarz werden.", "Keep the PC on. The screen may go black briefly.")),
+            Step::Done { reboot: true } => (tr(l, "Fertig, bitte den PC neu starten", "Done, please restart the PC").into(), ""),
+            Step::Done { reboot: false } => (tr(l, "Fertig", "Done").into(), ""),
+            Step::Declined => (tr(l, "Abgebrochen", "Cancelled").into(), tr(l, "Es wurde nichts verändert", "Nothing was changed")),
+            Step::DownloadFailed => (tr(l, "Download fehlgeschlagen", "Download failed").into(), tr(l, "Es wurde nichts verändert", "Nothing was changed")),
+            Step::Failed { nvidia: true, windows: false } => (tr(l, "NVIDIA-Treiber nicht installiert", "NVIDIA driver not installed").into(), tr(l, "Starte den PC neu und versuch es noch einmal", "Restart the PC and try again")),
+            Step::Failed { .. } => (tr(l, "Nicht alles wurde installiert", "Not everything was installed").into(), tr(l, "Starte den PC neu und versuch es noch einmal", "Restart the PC and try again")),
+        };
+        let bad = matches!(d.step, Step::DownloadFailed | Step::Failed { .. }) || (d.step == Step::Ready && (d.windows_error.is_some() || d.nvidia_silent) && all == 0);
+        let (mut go, mut search) = (false, false);
         card(ui, |ui| {
-            ui.heading(tr(l, "Treiber-Updates", "Driver updates"));
-            let mut note = |t: &str| _ = ui.label(t);
-            match &st {
-                Search::Idle => note(tr(l, "Fragt Windows Update. Dort liegen nur Treiber, die zu genau deiner Hardware passen.", "Asks Windows Update. It only offers drivers that fit exactly your hardware.")),
-                Search::Running => return note(tr(l, "Suche läuft, das kann eine Minute dauern", "Searching, this can take a minute")),
-                Search::Installing => return note(tr(l, "Wird installiert, lass den PC bitte an. Der Bildschirm kann kurz flackern.", "Installing, please keep the PC on. The screen may flicker briefly.")),
-                Search::Installed { reboot: true } => note(tr(l, "Installiert. Starte den PC neu, damit es wirkt.", "Installed. Restart the PC to finish.")),
-                Search::Installed { reboot: false } => note(tr(l, "Installiert, fertig", "Installed, all done")),
-                Search::Declined => note(tr(l, "Abgebrochen, es wurde nichts verändert", "Cancelled, nothing was changed")),
-                Search::InstallFailed => _ = ui.colored_label(ui::ERR, tr(l, "Windows konnte den Treiber nicht installieren. Versuch es über Einstellungen > Windows Update.", "Windows could not install the driver. Try Settings > Windows Update.")),
-                Search::Failed(f) => {
-                    ui.colored_label(ui::ERR, match f {
-                        drivers::Fail::Offline => tr(l, "Windows Update ist nicht erreichbar, ist das Internet an?", "Windows Update cannot be reached, is the internet connected?"),
-                        drivers::Fail::Blocked => tr(l, "Windows Update ist auf diesem PC abgeschaltet", "Windows Update is turned off on this PC"),
-                        drivers::Fail::Other(_) => tr(l, "Windows Update hat einen Fehler gemeldet, versuch es später noch einmal", "Windows Update reported an error, try again later"),
-                    });
-                }
-                Search::Found(v) if v.is_empty() => note(tr(l, "Alles aktuell, Windows Update hat nichts Neueres", "Up to date, Windows Update has nothing newer")),
-                Search::Found(v) => {
-                    for u in v {
-                        let mut on = !self.driver_skip.contains(&u.id);
-                        ui.horizontal(|ui| {
-                            ui.label(&u.title);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui::toggle(ui, &mut on).changed() && !self.driver_skip.remove(&u.id) {
-                                    self.driver_skip.insert(u.id.clone());
-                                }
-                                ui.label(dim(&bytes(u.size)));
-                            });
-                        });
+            ui.horizontal(|ui| {
+                let (i, c) = match d.step {
+                    _ if bad => (ui::Icon::Warn, ui::ERR),
+                    Step::Ready if all > 0 => (ui::Icon::Download, ui::TEXT),
+                    s if s.busy() || s == Step::Idle => (ui::Icon::Download, ui::TEXT3),
+                    Step::Declined => (ui::Icon::Warn, ui::TEXT3),
+                    _ => (ui::Icon::Check, ui::OK),
+                };
+                ui::icon(ui, i, c);
+                ui.heading(title);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match d.step {
+                    s if s.busy() || s == Step::Idle => _ = ui.spinner(),
+                    Step::Ready if all > 0 => {
+                        ui.add_enabled_ui(n > 0, |ui| go = ui::pill_button(ui, if all == 1 { tr(l, "Installieren", "Install") } else if n == all { tr(l, "Alle installieren", "Install all") } else { tr(l, "Auswahl installieren", "Install selected") }, true, 0.0).clicked());
                     }
-                    let ids: Vec<String> = v.iter().filter(|u| !self.driver_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
-                    ui.add_enabled_ui(!ids.is_empty(), |ui| {
-                        if ui::pill_button(ui, tr(l, "Ausgewählte installieren", "Install selected"), true, 0.0).clicked() {
-                            install = Some(ids);
+                    _ => search = ui::pill_button(ui, tr(l, "Erneut suchen", "Check again"), false, 0.0).clicked(),
+                });
+            });
+            if !note.is_empty() {
+                ui.label(dim(note));
+            }
+            if let (Step::Downloading, Some(r)) = (d.step, &d.nvidia) {
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                let done = std::fs::metadata(gpu::file(&dir)).map_or(0, |m| m.len());
+                let total = r.size.split(' ').next().and_then(|x| x.parse::<f32>().ok()).filter(|_| r.size.ends_with("GB")).map(|g| g * 1_073_741_824.0);
+                if let Some(t) = total {
+                    ui::bar(ui, done as f32 / t, false);
+                }
+                ui.label(dim(&format!("{} {} {}", bytes(done), tr(l, "von", "of"), r.size)));
+            }
+            if d.step != Step::Ready {
+                return;
+            }
+            let mut row = |ui: &mut Ui, i: ui::Icon, name: &str, size: &str, id: &str| {
+                let mut on = !skip.contains(id);
+                ui.horizontal(|ui| {
+                    ui::icon(ui, i, ui::TEXT2);
+                    ui.label(name);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui::toggle(ui, &mut on).changed() && !skip.remove(id) {
+                            skip.insert(id.into());
                         }
+                        ui.label(dim(size));
                     });
-                    ui.label(dim(tr(l, "Windows fragt einmal nach Administratorrechten", "Windows asks once for administrator rights")));
-                    return;
+                });
+            };
+            if let Some(r) = &d.nvidia {
+                row(ui, ui::Icon::Screen, &format!("NVIDIA {}", r.version), &r.size, &r.version);
+            }
+            for u in &d.windows {
+                row(ui, ui::Icon::Chip, &u.title, &bytes(u.size), &u.id);
+            }
+            if d.nvidia.is_some() {
+                // Installing without NVIDIA's own window means accepting its licence here.
+                if ui.add(egui::Label::new(muted(tr(l, "Mit dem Installieren gilt die Lizenz von NVIDIA", "Installing accepts NVIDIA's licence"))).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    open_url("https://www.nvidia.com/en-us/drivers/nvidia-license/");
                 }
             }
-            search = ui::pill_button(ui, tr(l, "Nach Treibern suchen", "Look for drivers"), st == Search::Idle, 0.0).clicked();
         });
+        if matches!(d.step, Step::Done { .. }) {
+            self.drivers = None; // read the new versions
+        }
         let ctx = ui.ctx().clone();
         if search {
-            sysinfo::search(&self.driver_search, move || ctx.request_repaint());
-        } else if let Some(ids) = install {
-            sysinfo::install(&self.driver_search, ids, move || ctx.request_repaint());
+            self.search_drivers(&ctx, true);
+        } else if go {
+            driverjob::install(&self.driver_job, ids, nvidia, dir, move || ctx.request_repaint());
         }
     }
 
@@ -335,8 +345,8 @@ impl App {
         let m = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.heading(format!("Prismglas {} {}", r.version(), tr(l, "ist da", "is out")));
-            ui.label(tr(l, "Empfohlen: Updates beheben Fehler und bringen Neues. Deine Einstellungen bleiben.", "Recommended: updates fix problems and bring new features. Your settings stay."));
-            ui.label(dim(tr(l, "Die Taskleiste kann kurz verschwinden, offene Ordnerfenster werden dann geschlossen.", "The taskbar may disappear for a moment, open folder windows are closed then.")));
+            ui.label(tr(l, "Deine Einstellungen bleiben", "Your settings stay"));
+            ui.label(dim(tr(l, "Die Taskleiste verschwindet kurz, offene Ordner werden geschlossen", "The taskbar disappears briefly, open folders are closed")));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let go = ui::pill_button(ui, tr(l, "Update installieren", "Install update"), true, 0.0).clicked();
@@ -378,8 +388,8 @@ impl App {
                 Update::Current => tr(l, "Du hast die neueste Version", "You have the latest version"),
                 Update::Unreachable => tr(l, "Gerade ist kein Update abrufbar", "No update available right now"),
                 Update::Failed => tr(l, "Der Download hat nicht geklappt, es wurde nichts verändert", "The download failed, nothing was changed"),
-                Update::Installing => tr(l, "Wird geladen. Prismglas startet danach von selbst neu.", "Downloading. Prismglas restarts by itself afterwards."),
-                Update::Available(_) => tr(l, "Die Taskleiste verschwindet kurz und offene Ordnerfenster werden geschlossen. Deine Einstellungen bleiben.", "The taskbar disappears for a moment and open folder windows are closed. Your settings stay."),
+                Update::Installing => tr(l, "Wird geladen, danach startet Prismglas neu", "Downloading, then Prismglas restarts"),
+                Update::Available(_) => tr(l, "Die Taskleiste verschwindet kurz, offene Ordner werden geschlossen", "The taskbar disappears briefly, open folders are closed"),
             };
             ui.label(egui::RichText::new(t).color(if st == Update::Failed { ui::ERR } else { ui::TEXT2 }));
         });

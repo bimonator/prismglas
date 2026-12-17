@@ -40,7 +40,17 @@ pub struct Config {
     pub settings: bool,
     pub settings_mode: Option<Mode>,
     pub settings_tint: Option<[u8; 4]>,
+    /// `explorer=on`: whole File Explorer windows become glass (default off). `explorer_tint`: colour and strength over it.
+    pub explorer: bool,
+    pub explorer_mode: Option<Mode>,
+    pub explorer_tint: Option<[u8; 4]>,
 }
+
+/// Search shows text only: below this strength it is not readable over a bright window.
+const SEARCH_MIN_ALPHA: u8 = 0x59;
+/// File Explorer without a colour of its own.
+const EXPLORER_TINT: [u8; 4] = [0, 0, 0, 0x73];
+const EXPLORER_CLEAR: [u8; 4] = [0, 0, 0, 0x26];
 
 fn parse_mode(v: &str) -> Option<Mode> {
     match v.to_ascii_lowercase().as_str() {
@@ -67,6 +77,9 @@ impl Config {
         settings: false,
         settings_mode: None,
         settings_tint: None,
+        explorer: false,
+        explorer_mode: None,
+        explorer_tint: None,
     };
 
     /// Effective (mode, tint) of the taskbar.
@@ -82,13 +95,18 @@ impl Config {
         (self.start_mode.unwrap_or(self.mode), self.start_tint.unwrap_or(self.tint))
     }
 
-    /// Effective look of the search UI: each missing key follows the effective Start menu value.
+    /// Effective look of the search UI: each missing key follows the effective Start menu value. Never fully clear, always readable.
     pub fn search_look(&self) -> (Mode, [u8; 4]) {
         let (mode, tint) = self.start_look();
         if !self.start {
             return (mode, tint);
         }
-        (self.search_mode.unwrap_or(mode), self.search_tint.unwrap_or(tint))
+        let (mode, [r, g, b, a]) = (self.search_mode.unwrap_or(mode), self.search_tint.unwrap_or(tint));
+        match mode {
+            Mode::Default => (mode, [r, g, b, a]),
+            Mode::Clear => (Mode::Acrylic, [0, 0, 0, SEARCH_MIN_ALPHA]),
+            _ => (mode, [r, g, b, a.max(SEARCH_MIN_ALPHA)]),
+        }
     }
 
     /// Effective look of the Settings window: own switch, each missing key follows `start_*`, then `mode`/`tint`.
@@ -98,6 +116,16 @@ impl Config {
             return (Mode::Default, tint);
         }
         (self.settings_mode.or(self.start_mode).unwrap_or(self.mode), tint)
+    }
+
+    /// Colour and strength for File Explorer windows, `None` = untouched.
+    pub fn explorer_look(&self) -> Option<[u8; 4]> {
+        match self.explorer_mode {
+            _ if !self.explorer => None,
+            Some(Mode::Default) => None,
+            Some(Mode::Clear) => Some(EXPLORER_CLEAR),
+            _ => Some(self.explorer_tint.unwrap_or(EXPLORER_TINT)),
+        }
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -111,21 +139,23 @@ impl Config {
             let (key, value) = line.split_once('=').ok_or_else(|| err("expected key=value"))?;
             let value = value.trim();
             match key.trim().to_ascii_lowercase().as_str() {
-                k @ ("mode" | "start_mode" | "search_mode" | "settings_mode") => {
+                k @ ("mode" | "start_mode" | "search_mode" | "settings_mode" | "explorer_mode") => {
                     let m = parse_mode(value).ok_or_else(|| err(&format!("{k} must be acrylic|blur|clear|default")))?;
                     match k {
                         "mode" => cfg.mode = m,
                         "start_mode" => cfg.start_mode = Some(m),
                         "settings_mode" => cfg.settings_mode = Some(m),
+                        "explorer_mode" => cfg.explorer_mode = Some(m),
                         _ => cfg.search_mode = Some(m),
                     }
                 }
-                k @ ("tint" | "start_tint" | "search_tint" | "settings_tint") => {
+                k @ ("tint" | "start_tint" | "search_tint" | "settings_tint" | "explorer_tint") => {
                     let t = parse_tint(value).ok_or_else(|| err(&format!("{k} must be RRGGBBAA hex")))?;
                     match k {
                         "tint" => cfg.tint = t,
                         "start_tint" => cfg.start_tint = Some(t),
                         "settings_tint" => cfg.settings_tint = Some(t),
+                        "explorer_tint" => cfg.explorer_tint = Some(t),
                         _ => cfg.search_tint = Some(t),
                     }
                 }
@@ -150,10 +180,11 @@ impl Config {
                         _ => return Err(err("settings must be on|off")),
                     }
                 }
-                // Used by the starter only (File Explorer windows), checked here so a typo is logged.
                 "explorer" => {
-                    if !["on", "off"].contains(&value.to_ascii_lowercase().as_str()) {
-                        return Err(err("explorer must be on|off"));
+                    cfg.explorer = match value.to_ascii_lowercase().as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(err("explorer must be on|off")),
                     }
                 }
                 "line" => {
@@ -229,7 +260,9 @@ mod tests {
         assert!(!Config::parse("battery = OFF").unwrap().battery);
         assert!(Config::parse("battery=on").unwrap().battery);
         assert!(Config::parse("line = ON").unwrap().line);
-        assert_eq!(Config::parse("explorer=on").unwrap(), Config::DEFAULT);
+        assert_eq!(Config::parse("explorer=on").unwrap().explorer_look(), Some(EXPLORER_TINT));
+        assert_eq!(Config::parse("explorer=on\nexplorer_mode=clear").unwrap().explorer_look(), Some(EXPLORER_CLEAR));
+        assert_eq!(Config::parse("explorer=off\nexplorer_tint=11223344").unwrap().explorer_look(), None);
         assert!(!Config::parse("line=off").unwrap().line);
         assert!(Config::parse("start = ON").unwrap().start);
         assert!(!Config::parse("start=off").unwrap().start);
@@ -250,19 +283,21 @@ mod tests {
         let c = t("mode=acrylic\ntint=11223344\nstart=on");
         assert_eq!(c.taskbar_look(), (Mode::Acrylic, [0x11, 0x22, 0x33, 0x44]));
         assert_eq!(c.start_look(), c.taskbar_look());
-        assert_eq!(c.search_look(), c.taskbar_look());
+        // Search stays readable: at least `SEARCH_MIN_ALPHA`, and never clear.
+        assert_eq!(c.search_look(), (Mode::Acrylic, [0x11, 0x22, 0x33, SEARCH_MIN_ALPHA]));
+        assert_eq!(t("mode=clear\nstart=on").search_look(), (Mode::Acrylic, [0, 0, 0, SEARCH_MIN_ALPHA]));
         // start=off beats start_/search_ keys: both untouched.
         let c = t("mode=acrylic\nstart=off\nstart_mode=clear\nsearch_mode=blur\nsearch_tint=AABBCCDD");
         assert_eq!(c.start_look().0, Mode::Default);
         assert_eq!(c.search_look().0, Mode::Default);
         assert_eq!(c.taskbar_look().0, Mode::Acrylic);
         // Search follows the effective Start menu value (mode and tint).
-        let c = t("mode=acrylic\ntint=11111111\nstart=on\nstart_mode=clear\nstart_tint=22222222");
-        assert_eq!(c.start_look(), (Mode::Clear, [0x22; 4]));
-        assert_eq!(c.search_look(), (Mode::Clear, [0x22; 4]));
+        let c = t("mode=acrylic\ntint=11111111\nstart=on\nstart_mode=acrylic\nstart_tint=66666666");
+        assert_eq!(c.start_look(), (Mode::Acrylic, [0x66; 4]));
+        assert_eq!(c.search_look(), c.start_look());
         // Own search keys override independently.
-        let c = t("mode=acrylic\ntint=11111111\nstart=on\nsearch_tint=33333333");
-        assert_eq!(c.search_look(), (Mode::Acrylic, [0x33; 4]));
+        let c = t("mode=acrylic\ntint=11111111\nstart=on\nsearch_tint=77777777");
+        assert_eq!(c.search_look(), (Mode::Acrylic, [0x77; 4]));
         let c = t("mode=acrylic\nstart=on\nstart_mode=clear\nsearch_mode=default");
         assert_eq!(c.search_look().0, Mode::Default);
         assert_eq!(c.start_look().0, Mode::Clear);

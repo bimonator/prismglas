@@ -4,8 +4,10 @@
 
 mod battery;
 mod config;
+mod folder;
 mod ifaces;
 mod log;
+mod winui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -306,10 +308,10 @@ pub unsafe extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *cons
         // SAFETY: pointers checked non-null above; caller guarantees validity per COM contract.
         unsafe {
             *ppv = null_mut();
-            if *rclsid != CLSID_TAP {
+            if *rclsid != CLSID_TAP && *rclsid != winui::CLSID_WINUI {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            let factory: IClassFactory = Factory.into();
+            let factory: IClassFactory = Factory { winui: *rclsid == winui::CLSID_WINUI }.into();
             factory.query(riid, ppv)
         }
     })
@@ -322,7 +324,9 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory {
+    winui: bool,
+}
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<'_, IUnknown>, riid: *const GUID, ppv: *mut *mut c_void) -> Result<()> {
@@ -330,7 +334,7 @@ impl IClassFactory_Impl for Factory_Impl {
             if !outer.is_null() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
-            let site: IObjectWithSite = TapSite::default().into();
+            let site: IObjectWithSite = TapSite { winui: self.winui, site: Mutex::default() }.into();
             // SAFETY: riid/ppv come straight from the COM caller, which owns their validity.
             unsafe { site.query(riid, ppv).ok() }
         })
@@ -342,8 +346,9 @@ impl IClassFactory_Impl for Factory_Impl {
 }
 
 #[implement(IObjectWithSite)]
-#[derive(Default)]
 struct TapSite {
+    /// Site of File Explorer's WinUI library instead of the system XAML.
+    winui: bool,
     site: Mutex<Option<IUnknown>>,
 }
 
@@ -353,6 +358,7 @@ impl IObjectWithSite_Impl for TapSite_Impl {
             let site = punksite.as_ref().cloned();
             *lock(&self.site) = site.clone();
             match site {
+                Some(s) if self.winui => winui::site(&s).inspect_err(|e| log(&format!("WinUI attach failed: {e}"))),
                 Some(s) => attach(&s).inspect_err(|e| log(&format!("attach failed: {e}"))),
                 None => Ok(()),
             }
@@ -388,6 +394,7 @@ fn attach(site: &IUnknown) -> Result<()> {
         *s = (true, true);
         r
     };
+    folder_windows(&lock(&CONFIG).clone());
     if first_cfg {
         spawn("glasleiste-config", watch_config);
     }
@@ -551,10 +558,18 @@ fn watch_config() {
 // ---------------------------------------------------------------- applying (UI threads only)
 
 fn broadcast(cfg: &Config) {
+    folder_windows(cfg);
     dispatch(cfg, |c| {
         apply_all(c);
         battery_all(c);
     });
+}
+
+/// File Explorer windows: only the Explorer process has them (this module also runs in Start, Search and Settings).
+fn folder_windows(cfg: &Config) {
+    if std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))) {
+        folder::set(cfg.explorer_look());
+    }
 }
 
 /// Run `job` on every registered UI thread.

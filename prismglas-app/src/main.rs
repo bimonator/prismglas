@@ -2,7 +2,7 @@
 //! (OpenRGB through `prismglas-rgb`). Lives only while the window is open.
 //!   prismglas.exe                       the window
 //!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log)
-//!   prismglas.exe --install-drivers IDS headless, elevated: install these Windows Update drivers
+//!   prismglas.exe --install-drivers IDS|- [NVIDIA INSTALLER] headless, elevated: install these Windows Update drivers and NVIDIA's
 //! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab overview|glas|licht|fans|drivers|settings`,
 //! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
 #![windows_subsystem = "windows"]
@@ -11,6 +11,7 @@ mod app;
 mod config;
 mod fans;
 mod fansvc;
+mod driverjob;
 mod gpu;
 mod lightsetup;
 mod rgbwork;
@@ -107,8 +108,8 @@ fn apply(p: &Paths) -> Result<(), String> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(ids) = argv.strip_prefix(&[sysinfo::INSTALL_ARG.to_string()]).and_then(|r| r.first()) {
-        std::process::exit(sysinfo::install_elevated(ids) as i32);
+    if let Some(rest) = argv.strip_prefix(&[driverjob::INSTALL_ARG.to_string()]) {
+        std::process::exit(driverjob::install_elevated(rest) as i32);
     }
     let a = parse_args(&argv);
     let p = paths(&a);
@@ -147,7 +148,7 @@ fn main() {
             .with_min_inner_size([760.0, 560.0])
             .with_maximized(false) // nothing is persisted (no eframe persistence feature): every start is the small window
             .with_fullscreen(false)
-            .with_icon(eframe::egui::IconData { rgba: app::icon_rgba(64), width: 64, height: 64 }),
+            .with_icon(eframe::egui::IconData { rgba: app::ICON.to_vec(), width: 64, height: 64 }),
         ..Default::default()
     };
     let (tab, lang, demo) = (a.tab.unwrap_or(Tab::Overview), a.lang, a.demo);
