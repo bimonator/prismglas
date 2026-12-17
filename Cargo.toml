@@ -1,5 +1,5 @@
 [workspace]
-members = ["glasleiste-tap", "glasleiste", "glasleiste-settings", "prismglas-rgb", "prismglas-app", "prismglas-fan", "prismglas-fansvc"]
+members = ["glasleiste-tap", "glasleiste", "glasleiste-settings", "prismglas-rgb", "prismglas-app", "prismglas-fan", "prismglas-fansvc", "prismglas-sys"]
 resolver = "2"
 
 [profile.release]

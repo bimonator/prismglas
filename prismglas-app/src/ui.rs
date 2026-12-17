@@ -394,10 +394,39 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     resp
 }
 
+/// Thin horizontal bar, `v` 0..=1; `bad` = needs attention.
+pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    ui.painter().rect_filled(r, 2, w(28));
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v.clamp(0.0, 1.0), r.height())), 2, if bad { ERR } else { ACCENT });
+}
+
+/// Line of the last `span` seconds, newest at the right. `pts` = (seconds ago, value), `range` = scale bottom and top.
+pub fn history(ui: &mut Ui, pts: &[(f32, f32)], range: (f32, f32), unit: &str, span: f32, now: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    let plot = Rect::from_min_max(rect.min + vec2(72.0, 8.0), rect.max - vec2(8.0, 24.0));
+    let at = |(ago, v): (f32, f32)| pos2(plot.right() - plot.width() * ago / span, plot.bottom() - plot.height() * ((v - range.0) / (range.1 - range.0)).clamp(0.0, 1.0));
+    let p = ui.painter();
+    let font = FontId::proportional(11.0);
+    for k in [0.0, 0.5, 1.0] {
+        let v = range.0 + (range.1 - range.0) * k;
+        let y = at((0.0, v)).y;
+        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, w(14)));
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{v:.0} {unit}"), font.clone(), TEXT3);
+    }
+    p.text(pos2(plot.left(), plot.bottom() + 6.0), Align2::LEFT_TOP, format!("-{:.0} min", span / 60.0), font.clone(), TEXT3);
+    p.text(pos2(plot.right(), plot.bottom() + 6.0), Align2::RIGHT_TOP, now, font, TEXT3);
+    p.add(Shape::line(pts.iter().map(|x| at(*x)).collect(), Stroke::new(2.0, ACCENT)));
+    if let Some(x) = pts.last() {
+        p.circle_filled(at(*x), 4.0, TEXT);
+    }
+}
+
 /// Fan curve plot: x = temperature 20..100 C, y = fan 0..100 %, five points. `edit` = points can be dragged
 /// (mouse, or arrow keys while focused); otherwise the curve is shown grey. `live` = current temperature marker.
+/// `seen` = lowest and highest temperature of the last minutes, shown as a band: that part of the curve matters.
 /// True if the curve changed.
-pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>) -> bool {
+pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>, seen: Option<(f32, f32)>) -> bool {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
     let plot = Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(24.0, 24.0));
     let span = f32::from(T_MAX - T_MIN);
@@ -426,6 +455,10 @@ pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>) -> 
     }
     let p = ui.painter_at(rect);
     p.rect_filled(Rect::from_min_max(pos2(plot.left(), to_pos(0.0, f32::from(MIN_PCT)).y), plot.right_bottom()), 0, w(8)); // below the minimum: never written
+    if let Some((lo, hi)) = seen {
+        let x = |t: f32| to_pos(t.clamp(f32::from(T_MIN), f32::from(T_MAX)), 0.0).x;
+        p.rect_filled(Rect::from_min_max(pos2(x(lo), plot.top()), pos2(x(hi), plot.bottom())), 0, w(16));
+    }
     let font = FontId::proportional(11.0);
     for t in (T_MIN..=T_MAX).step_by(20) {
         let x = to_pos(f32::from(t), 0.0).x;

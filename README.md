@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](#english)
 
-Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Glas-Suche**, **RGB-Beleuchtung fürs Mainboard** und Lüfterkurven, alles in einem Fenster. Privates Projekt, gebaut mit Rust, wenig Speicher.
+Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Glas-Suche**, **RGB-Beleuchtung**, Lüfterkurven, SSD-Zustand, Akkustand und Treiber-Updates, alles in einem Fenster. Privates Projekt, gebaut mit Rust, wenig Speicher.
 
 ![Glas-Reiter](docs/img/glas.png)
 
@@ -10,15 +10,18 @@ Eine kleine App für Windows 11: **Glas-Taskleiste**, **Glas-Startmenü**, **Gla
 
 | Reiter | Was du einstellst |
 |---|---|
+| **Überblick** | CPU-Temperatur der letzten 5 Minuten, Zustand jeder SSD (Restleben, Temperatur, Betriebsstunden) in klaren Worten, Akkus von Maus und Headset, auf Wunsch auch in der Taskleiste. Warnt, wenn ein anderes Programm dieselben Lüfter und Lichter steuert. |
 | **Glas** | Ein Klick für alles (Original, Klar, Glas), oder fein eingestellt: Taskleiste (alle Monitore), Startmenü, Suche und das Fenster Windows-Einstellungen **einzeln**, mit kleinem Bild, was gemeint ist. Beim Datei-Explorer werden Tab- und Adressleiste zu Glas. Zur Wahl steht jeweils: Original, komplett durchsichtig oder Glas (Acryl). Stärke per Regler, Farbe per Klick. Die dünne Linie oben an der Taskleiste lässt sich ausblenden. Das Glas bleibt auch, wenn du in ein anderes Fenster klickst. |
-| **Beleuchtung** | Mainboard-RGB wie im Gigabyte Control Center: Aus, Einfarbig, Atmen, Farbwechsel, Regenbogen. Farbe, Helligkeit und Tempo per Klick. |
-| **Lüfter** | BIOS (Standard), Leise, Normal, Volle Leistung oder eigene Kurve pro Lüfter (5 Punkte, nie unter 20 %). Gilt auch bei geschlossenem Fenster. |
-| **Über** | Version, Lizenzen, Ordner mit Einstellungen und Logs. |
+| **Beleuchtung** | Mainboard und alle Geräte, die OpenRGB kennt (Maus, Tastatur, Headset, RAM ...). Beim Mainboard bekommt jeder Anschluss seinen eigenen Effekt: **blinken lassen**, im Gehäusebild anklicken, wo es leuchtet, Farbe wählen. |
+| **Lüfter** | BIOS (Standard), Leise, Normal, Volle Leistung oder eigene Kurve pro Lüfter (5 Punkte, nie unter 20 %). Diagramme zeigen Temperatur und Drehzahl, und welcher Teil der Kurve bei dir gerade zählt. Gilt auch bei geschlossenem Fenster. |
+| **Treiber** | Installierte Treiber, Suche und Installation über Windows Update, Links zur Seite deines Mainboards und deiner Grafikkarte. Kein BIOS-Update. |
+| **Einstellungen** | Update installieren, Sprache (Englisch oder Deutsch), Logs. |
 
-![Beleuchtung](docs/img/licht.png)
+![Überblick](docs/img/overview.png)
+![Beleuchtung](docs/img/lighting.png)
 ![Lüfter](docs/img/fans.png)
 
-Alle Änderungen gelten **sofort**, ohne „Speichern". Ein Klick auf **DE / EN** oben rechts wechselt die Sprache.
+Alle Änderungen gelten **sofort**, ohne „Speichern". Die App startet auf Englisch, Deutsch stellst du unter **Settings** ein.
 
 ## Installieren
 
@@ -27,7 +30,7 @@ Alle Änderungen gelten **sofort**, ohne „Speichern". Ein Klick auf **DE / EN*
 2. **Öffnen:** über das Startmenü („Prismglas") oder per Doppelklick auf das blaue Glas-Symbol im Infobereich der Taskleiste.
 3. **Beleuchtung und Lüfter** richtest du bei Bedarf in der App mit je einem Knopf ein. Die Lüftersteuerung braucht den kostenlosen Treiber [PawnIO](https://pawnio.eu) und fragt einmal nach Administratorrechten.
 
-**Aktualisieren:** neues Setup ausführen, Einstellungen bleiben. **Entfernen:** Einstellungen → Apps → Prismglas.
+**Aktualisieren:** Gibt es eine neue Version, zeigt die App **Update installieren**. Einstellungen bleiben. Ein neues Setup von Hand auszuführen geht auch. **Entfernen:** Einstellungen → Apps → Prismglas.
 
 ## Verbrauch
 
@@ -59,6 +62,8 @@ Die Messwerte der CPU sind so klein, dass sie von Messung zu Messung schwanken. 
 
 ## Grenzen
 
+- SSD-Zustand gibt es für NVMe-Laufwerke. SATA-Laufwerke zeigen höchstens die Temperatur.
+- Manche Tastaturen und Mäuse geben ihr Licht nicht frei, sie fehlen dann in der Liste.
 - Tasten-Belegung von Tastatur oder Maus ist nicht möglich, nur Beleuchtung.
 - Windows-Updates können die Oberfläche ändern; dann muss die DLL angepasst werden.
 - Adressierbare Anschlüsse (D_LED, 5 V, 3-polig) leuchten erst, wenn unter Beleuchtung die Anzahl der LEDs eingestellt ist (Standard 30). Effekte laufen über die Hardware-Modi des Mainboards (Einfarbig, Atmen, Farbwechsel); „Regenbogen“ ist dort ein Farbwechsel aller LEDs gleichzeitig. Ein echter Lauf-Regenbogen wäre nur per Software-Animation möglich und liefe nur, solange Prismglas offen ist (nicht eingebaut).
@@ -68,23 +73,26 @@ Die Messwerte der CPU sind so klein, dass sie von Messung zu Messung schwanken. 
 
 # English
 
-A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search**, **motherboard RGB lighting** and fan curves, all in one window. Private project, written in Rust, tiny memory footprint.
+A small Windows 11 app: **glass taskbar**, **glass Start menu**, **glass search**, **RGB lighting**, fan curves, SSD health, battery levels and driver updates, all in one window. Private project, written in Rust, tiny memory footprint.
 
-![Glass tab](docs/img/glas-en.png)
+![Glass tab](docs/img/glas.png)
 
 ## Features
 
 | Tab | What you set |
 |---|---|
+| **Overview** | CPU temperature of the last 5 minutes, health of every SSD (life left, temperature, hours in use) in plain words, batteries of mouse and headset, also in the taskbar if you like. Warns when another program controls the same fans and lights. |
 | **Glass** | One click for everything (original, clear, glass), or in detail: taskbar (all monitors), Start menu, search and the Windows Settings window **separately**, each with a small picture of what it is. File Explorer gets a glass tab strip and address bar. Choose between: original, fully see-through, or glass (acrylic). Strength slider, one-click colors. The thin line on top of the taskbar can be hidden. The glass stays when you click into another window. |
-| **Lighting** | Motherboard RGB, simple like Gigabyte Control Center: off, static, breathing, color cycle, rainbow. Color, brightness and speed in a click. |
-| **Fans** | BIOS (default), Quiet, Normal, Full power or a custom curve per fan (5 points, never below 20 %). Keeps working with the window closed. |
-| **About** | Version, licences, folders with settings and logs. |
+| **Lighting** | Motherboard and every device OpenRGB knows (mouse, keyboard, headset, memory ...). Each motherboard connector gets its own effect: **let it blink**, click in the case picture where it shines, pick a color. |
+| **Fans** | BIOS (default), Quiet, Normal, Full power or a custom curve per fan (5 points, never below 20 %). Diagrams show temperature and speed, and which part of the curve matters right now. Keeps working with the window closed. |
+| **Drivers** | Installed drivers, search and installation through Windows Update, links to the pages of your motherboard and graphics card. No BIOS updates. |
+| **Settings** | Install updates, language (English or German), logs. |
 
-![Lighting](docs/img/licht.png)
+![Overview](docs/img/overview.png)
+![Lighting](docs/img/lighting.png)
 ![Fans](docs/img/fans.png)
 
-Everything applies **instantly**, there is no "Save" button. Use **DE / EN** at the top right to switch language.
+Everything applies **instantly**, there is no "Save" button. The app starts in English, German is under **Settings**.
 
 ## Install
 
@@ -93,7 +101,7 @@ Everything applies **instantly**, there is no "Save" button. Use **DE / EN** at 
 2. **Open** it from the Start menu ("Prismglas") or with a double-click on the blue glass icon in the taskbar tray.
 3. **Lighting and fans** are set up in the app with one button each, if you want them. Fan control needs the free driver [PawnIO](https://pawnio.eu) and asks for administrator rights once.
 
-**Update:** run the new setup, your settings stay. **Remove:** Settings → Apps → Prismglas.
+**Update:** when there is a new version, the app shows **Install update**. Your settings stay. Running a new setup by hand works too. **Remove:** Settings → Apps → Prismglas.
 
 ## Footprint
 
@@ -125,6 +133,8 @@ The CPU values are so small that they vary from run to run. The starter used abo
 
 ## Limits
 
+- SSD health works for NVMe drives. SATA drives show their temperature at most.
+- Some keyboards and mice do not let other programs control their light; they are missing from the list.
 - Key remapping of keyboard or mouse is not possible, only lighting.
 - Windows updates may change the shell; the DLL then needs an update.
 - Addressable headers (D_LED, 5 V, 3-pin) only light up once the LED count is set under Lighting (default 30). Effects use the board's hardware modes (solid, breathing, color cycle); "Rainbow" there is a color cycle of all LEDs at once. A true moving rainbow would need a software animation that only runs while Prismglas is open (not built).
@@ -133,6 +143,10 @@ The CPU values are so small that they vary from run to run. The starter used abo
 ## Build it yourself
 
 You need [Rust](https://rustup.rs) (toolchain `x86_64-pc-windows-gnu` with MinGW). `scripts\get-pawnio-modules.ps1` fetches the fan modules once (SHA256-checked), then `scripts\build-setup.ps1` writes `dist\Prismglas-Setup.exe`. The battery fork is expected next to the repository (`-Battery <folder>`).
+
+## Releasing a new version
+
+Raise `version` in `prismglas-app/Cargo.toml` and `prismglas-setup/Cargo.toml`, commit, push, then `scripts\release.ps1 -Notes "What is new"`. It builds the setup and publishes it as a GitHub release; installed copies offer it from then on. A commit alone does not reach anyone. While the repository is private, only someone signed in with the GitHub CLI (`gh`) sees updates.
 
 ## Credits
 

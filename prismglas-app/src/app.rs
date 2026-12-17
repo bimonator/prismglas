@@ -1,14 +1,20 @@
-//! The window: tab bar + four tabs (Glas, Beleuchtung, Lüfter, Über). Immediate mode, repaints only on input.
+//! The window: tab bar + six tabs. Immediate mode, repaints only on input or new readings.
+
+mod light;
+mod pages;
 
 use crate::config::{self, alpha_to_pct, pct_to_alpha, Glass, Kind, Layer, Look, Mode, RgbState};
 use crate::fans::{self, FanState, FanWorker, Preset, Snapshot};
 use crate::{fansvc, lightsetup};
 use crate::rgbwork::{sort_devices, Msg, Worker};
+use crate::sysinfo::{Search, SearchState, Snap, SysWorker};
 use crate::ui::{self, card, dim, muted};
+use crate::update::{Update, UpdateState};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
 use prismglas_rgb::{Device, ZoneInfo};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SWATCHES: [[u8; 3]; 7] =
@@ -30,19 +36,23 @@ fn tr(l: Lang, de: &'static str, en: &'static str) -> &'static str {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
+    Overview,
     Glas,
     Licht,
     Fans,
-    Ueber,
+    Drivers,
+    Settings,
 }
 
 impl Tab {
     pub fn parse(s: &str) -> Option<Tab> {
         Some(match s {
+            "overview" => Tab::Overview,
             "glas" => Tab::Glas,
             "licht" => Tab::Licht,
             "fans" => Tab::Fans,
-            "ueber" => Tab::Ueber,
+            "drivers" => Tab::Drivers,
+            "settings" => Tab::Settings,
             _ => return None,
         })
     }
@@ -53,7 +63,9 @@ pub struct Paths {
     pub rgb: PathBuf,
     pub fans: PathBuf,
     pub openrgb: PathBuf,
-    pub lang: PathBuf,
+    pub prefs: PathBuf,
+    /// `battery.txt` of the battery widget.
+    pub battery: PathBuf,
     pub logs: PathBuf,
 }
 
@@ -99,9 +111,10 @@ pub struct App {
     rgb_d: Debounce,
     fan: FanState,
     fan_d: Debounce,
-    /// Exists only while the Fans tab is open.
+    /// Exists only while Overview or Fans is open.
     fan_worker: Option<FanWorker>,
     fan_snap: Option<Snapshot>,
+    history: History,
     fan_err: Option<String>,
     /// The service's saved setting is taken over once per visit of the tab.
     fan_synced: bool,
@@ -111,6 +124,24 @@ pub struct App {
     status: RgbStatus,
     worker: Option<Worker>,
     devices: Vec<Device>,
+    /// Names of `devices` in the saved file, same order.
+    keys: Vec<String>,
+    /// Device and connector the Lighting tab edits; no connector = everything.
+    sel_dev: u32,
+    sel_zone: Option<String>,
+    /// A connector blinks since then.
+    blink: Option<Instant>,
+    /// Devices whose look still has to be sent.
+    rgb_dirty: HashSet<u32>,
+    sys_worker: Option<SysWorker>,
+    sys: Option<Snap>,
+    drivers: Option<(prismglas_sys::drivers::Board, Vec<prismglas_sys::drivers::Driver>)>,
+    driver_search: SearchState,
+    /// Offered drivers the user switched off.
+    driver_skip: HashSet<String>,
+    update: UpdateState,
+    /// Look for a new version when the app opens.
+    updates: bool,
     /// Connectors per device index (for the LED-count section).
     zones: HashMap<u32, Vec<ZoneInfo>>,
     err: Option<String>,
@@ -301,6 +332,47 @@ fn fan_name(l: Lang, id: &str) -> String {
     }
 }
 
+/// Readings of the last minutes, only for the diagrams. Not saved.
+#[derive(Default)]
+struct History(VecDeque<(Instant, Option<f32>, Vec<(String, u32)>)>);
+
+impl History {
+    const SPAN: Duration = Duration::from_secs(300);
+
+    fn push(&mut self, s: &Snapshot) {
+        let now = Instant::now();
+        while self.0.front().is_some_and(|x| now - x.0 > Self::SPAN) {
+            self.0.pop_front();
+        }
+        self.0.push_back((now, s.temp, s.fans.iter().filter_map(|f| Some((f.id.clone(), f.rpm?))).collect()));
+    }
+
+    /// (seconds ago, value), oldest first. A reading counts until the next one, so the last one reaches to now.
+    fn series(&self, f: impl Fn(Option<f32>, &[(String, u32)]) -> Option<f32>) -> Vec<(f32, f32)> {
+        let mut v: Vec<(f32, f32)> = self.0.iter().filter_map(|x| Some((x.0.elapsed().as_secs_f32().min(Self::SPAN.as_secs_f32()), f(x.1, &x.2)?))).collect();
+        v.extend(v.last().map(|x| (0.0, x.1)));
+        v
+    }
+
+    fn temps(&self) -> Vec<(f32, f32)> {
+        self.series(|t, _| t)
+    }
+
+    fn temp_range(&self) -> Option<(f32, f32)> {
+        self.temps().iter().map(|x| x.1).fold(None, |r, t| Some(r.map_or((t, t), |(a, b): (f32, f32)| (a.min(t), b.max(t)))))
+    }
+}
+
+/// What the hottest moment of the last minutes means for the fan setting.
+fn advice(l: Lang, max: f32, p: Preset) -> &'static str {
+    match max {
+        t if t >= 90.0 => tr(l, "Zu heiß. Nimm Volle Leistung und prüfe, ob der Kühler staubfrei ist.", "Too hot. Pick Full power and check the cooler for dust."),
+        t if t >= 80.0 && p != Preset::Full => tr(l, "Warm. Ein stärkerer Modus kühlt besser.", "Warm. A stronger mode cools better."),
+        t if t < 60.0 && matches!(p, Preset::Normal | Preset::Full) => tr(l, "Kühl. Leise würde gerade auch reichen.", "Cool. Quiet would be enough right now."),
+        _ => tr(l, "Passt, du musst nichts ändern.", "Fits, nothing to change."),
+    }
+}
+
 /// Speed and duty of one fan, right-aligned (use inside a right-to-left layout): duty first = rightmost.
 fn fan_values(ui: &mut Ui, l: Lang, f: &fans::FanStatus) {
     let pct = f.percent.map_or_else(|| "BIOS".to_string(), |p| format!("{p} %"));
@@ -320,13 +392,23 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Paths, tab: Tab, lang: Option<Lang>, demo: bool) -> App {
         ui::setup(&cc.egui_ctx);
         let acrylic = ui::enable_backdrop(cc);
-        let lang = lang.unwrap_or_else(|| match std::fs::read_to_string(&paths.lang) {
-            Ok(t) if t.lines().any(|l| l.trim().eq_ignore_ascii_case("lang=en")) => Lang::En,
-            _ => Lang::De,
-        });
-        App {
+        let prefs = config::Prefs::load(&paths.prefs);
+        let app = App {
             tab,
-            lang,
+            lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
+            updates: prefs.updates,
+            update: Arc::new(Mutex::new(Update::Unknown)),
+            driver_search: Arc::new(Mutex::new(Search::Idle)),
+            driver_skip: HashSet::new(),
+            drivers: None,
+            sys_worker: None,
+            sys: None,
+            keys: Vec::new(),
+            sel_dev: 0,
+            sel_zone: None,
+            blink: None,
+            rgb_dirty: HashSet::new(),
+            history: History::default(),
             glass: config::load_glass(&paths.config),
             rgb: config::load_rgb(&paths.rgb).unwrap_or_default(),
             demo,
@@ -348,7 +430,11 @@ impl App {
             rgb_err: None,
             acrylic,
             paths,
+        };
+        if app.updates && !app.demo {
+            app.check_update(&cc.egui_ctx);
         }
+        app
     }
 
     fn flush_glass(&mut self) {
@@ -357,9 +443,7 @@ impl App {
 
     fn flush_rgb(&mut self) {
         self.err = config::save_rgb(&self.paths.rgb, &self.rgb).err().map(|e| format!("{}: {e}", self.paths.rgb.display()));
-        if let Some(w) = &self.worker {
-            w.apply(self.rgb.device_index, self.rgb.clone());
-        }
+        self.send_lights();
     }
 
     /// Demo keeps its own file (tests); the real setting goes to the service, which saves it.
@@ -374,9 +458,24 @@ impl App {
         }
     }
 
-    /// The fan worker runs only while the Fans tab is open and the window is not minimized.
+    /// Drives, batteries and conflicting programs, only while the Overview is open.
+    fn poll_sys(&mut self, ctx: &egui::Context) {
+        if self.tab != Tab::Overview {
+            self.sys_worker = None;
+            return;
+        }
+        let w = self.sys_worker.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            SysWorker::spawn(self.paths.battery.clone(), move || ctx.request_repaint())
+        });
+        if let Some(s) = w.rx.try_iter().last() {
+            self.sys = Some(s);
+        }
+    }
+
+    /// The fan worker runs only while Overview or Fans is open and the window is not minimized.
     fn poll_fans(&mut self, ctx: &egui::Context) {
-        if self.tab != Tab::Fans {
+        if !matches!(self.tab, Tab::Fans | Tab::Overview) {
             self.fan_worker = None;
             self.fan_synced = false;
             return;
@@ -399,6 +498,7 @@ impl App {
                         self.fan = st.clone();
                         self.fan_synced = true;
                     }
+                    self.history.push(&s);
                     self.fan_snap = Some(*s);
                 }
                 fans::Msg::SetFailed(e) => self.fan_err = Some(e),
@@ -413,10 +513,11 @@ impl App {
 
     fn start_rgb(&mut self, ctx: &egui::Context) {
         if self.demo {
-            let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![] };
+            let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![], zone_modes: true };
             let z = |i, n: &str, min, max| ZoneInfo { index: i, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
-            self.zones.insert(1, vec![z(0, "D_LED1", 0, 1024), z(1, "D_LED2", 0, 1024), z(2, "LED_C1", 1, 1)]);
+            self.zones.insert(1, vec![z(0, "D_LED1", 0, 1024), z(1, "D_LED2", 0, 1024), z(2, "LED_C1", 1, 1), z(3, "LED_C2", 1, 1)]);
             self.set_devices(vec![d(0, "Demo Keyboard", "Keyboard"), d(1, "B760 GAMING X DDR4", "Motherboard"), d(2, "Demo Mouse", "Mouse")]);
+            self.sel_zone = self.rgb.devices.first().and_then(|d| d.zones.first()).map(|z| z.name.clone());
         } else if !self.paths.openrgb.join("OpenRGB.exe").is_file() {
             self.status = RgbStatus::Failed(None);
         } else {
@@ -427,19 +528,12 @@ impl App {
     }
 
     fn set_devices(&mut self, d: Vec<Device>) {
+        // Keys follow the order of the server, so that `--apply` finds the same ones.
+        let keys: HashMap<u32, String> = d.iter().map(|d| d.index).zip(config::device_keys(&d)).collect();
         self.devices = sort_devices(d);
-        if let Some(i) = self.rgb.resolve(&self.devices).or(self.devices.first().map(|d| d.index)) {
-            self.select(i);
-        }
+        self.keys = self.devices.iter().map(|d| keys[&d.index].clone()).collect();
+        self.sel_dev = self.devices.first().map_or(0, |d| d.index);
         self.status = RgbStatus::Ready;
-    }
-
-    /// Remember a device without writing anything (writing happens on the next user change).
-    fn select(&mut self, index: u32) {
-        if let Some(d) = self.devices.iter().find(|d| d.index == index) {
-            self.rgb.device_index = d.index;
-            self.rgb.device_name = d.name.clone();
-        }
     }
 
     fn poll_worker(&mut self) {
@@ -457,29 +551,23 @@ impl App {
         }
     }
 
-    /// Title left, floating pill tab bar centered, language switch right.
+    /// Title left, floating pill tab bar right.
     fn top_bar(&mut self, ui: &mut Ui) {
         let l = self.lang;
         let tabs = [
+            (Tab::Overview, tr(l, "Überblick", "Overview")),
             (Tab::Glas, tr(l, "Glas", "Glass")),
             (Tab::Licht, tr(l, "Beleuchtung", "Lighting")),
             (Tab::Fans, tr(l, "Lüfter", "Fans")),
-            (Tab::Ueber, tr(l, "Über", "About")),
+            (Tab::Drivers, tr(l, "Treiber", "Drivers")),
+            (Tab::Settings, tr(l, "Einstellungen", "Settings")),
         ];
-        let langs = [(Lang::De, "DE"), (Lang::En, "EN")];
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
         ui.allocate_rect(row, Sense::hover());
         ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
         let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_center_size(row.center(), vec2(tw, 40.0))), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw, row.top()), vec2(tw, 40.0))), |ui| {
             ui::segmented(ui, &mut self.tab, &tabs, true);
-        });
-        let lw = ui::seg_width(ui, langs.iter().map(|t| t.1), false);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - lw, row.center().y - 16.0), vec2(lw, 32.0))), |ui| {
-            if ui::segmented(ui, &mut self.lang, &langs, false) {
-                let t = if self.lang == Lang::En { "lang=en\n" } else { "lang=de\n" };
-                let _ = config::write_atomic(&self.paths.lang, t);
-            }
         });
     }
 
@@ -627,7 +715,7 @@ impl App {
                 ui.label(tr(l, "Dieses Mainboard wird für die Lüftersteuerung nicht unterstützt, die Lüfter laufen wie vom BIOS vorgesehen", "This mainboard is not supported for fan control, the fans keep running as the BIOS sets them"));
             }),
             B::Running => {
-                if snap.version.as_deref().is_some_and(|v| prismglas_fan::proto::older(v, fansvc::APP_VERSION)) {
+                if snap.version.as_deref().is_some_and(|v| prismglas_fan::proto::older(v, prismglas_fan::VERSION)) {
                     self.setup_card(ui, "install", tr(l, "Der Lüfterdienst ist älter als die App", "The fan service is older than the app"), tr(l, "Aktualisieren", "Update"));
                     ui.add_space(4.0);
                 }
@@ -645,21 +733,40 @@ impl App {
         }
     }
 
+    /// CPU temperature of the last five minutes and what it means.
+    fn temperature_card(&self, ui: &mut Ui) {
+        let l = self.lang;
+        let Some(snap) = self.fan_snap.as_ref().filter(|s| s.status == fans::BackendStatus::Running) else { return };
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(l, "CPU-Temperatur", "CPU temperature"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(t) = snap.temp {
+                        ui.heading(format!("{t:.0} °C"));
+                    }
+                });
+            });
+            let Some((lo, hi)) = self.history.temp_range() else {
+                ui.label(dim(tr(l, "Keine Temperatur verfügbar", "No temperature available")));
+                return;
+            };
+            ui.label(dim(&format!("{} {lo:.0} {} {hi:.0} °C. {}", tr(l, "Letzte 5 Minuten:", "Last 5 minutes:"), tr(l, "bis", "to"), advice(l, hi, self.fan.preset))));
+            ui::history(ui, &self.history.temps(), (20.0, 100.0), "°C", History::SPAN.as_secs_f32(), tr(l, "jetzt", "now"));
+        });
+    }
+
+    fn fan_chart(&self, ui: &mut Ui, id: &str) {
+        let v = self.history.series(|_, f| f.iter().find(|x| x.0 == id).map(|x| x.1 as f32));
+        let top = v.iter().map(|x| x.1).fold(1000.0, f32::max);
+        ui::history(ui, &v, (0.0, (top / 500.0).ceil() * 500.0), tr(self.lang, "U/min", "rpm"), History::SPAN.as_secs_f32(), tr(self.lang, "jetzt", "now"));
+    }
+
     /// Mode selection, readings, and (in "Custom curve") one editable curve per fan.
     fn fan_running(&mut self, ui: &mut Ui, snap: &Snapshot) {
         let l = self.lang;
         let mut ch = false;
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(l, "Modus", "Mode"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(t) = snap.temp {
-                        let (rect, _) = ui.allocate_exact_size(vec2(56.0, 24.0), Sense::hover());
-                        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &format!("{t:.0} °C"), 14.0, ui::TEXT);
-                        ui.label(dim("CPU"));
-                    }
-                });
-            });
+            ui.heading(tr(l, "Modus", "Mode"));
             let items = [
                 (Preset::Off, tr(l, "BIOS (Standard)", "BIOS (default)")),
                 (Preset::Quiet, tr(l, "Leise", "Quiet")),
@@ -680,17 +787,28 @@ impl App {
             }
         });
         ui.add_space(4.0);
+        self.temperature_card(ui);
+        ui.add_space(4.0);
         if snap.fans.is_empty() {
             card(ui, |ui| ui.label(dim(tr(l, "Es dreht sich noch kein Lüfter, es gibt nichts zu steuern", "No fan is turning yet, there is nothing to control"))));
         } else if self.fan.preset != Preset::Custom {
-            card(ui, |ui| {
-                for f in &snap.fans {
+            if self.fan.preset != Preset::Off {
+                card(ui, |ui| {
+                    ui.heading(tr(l, "So folgen die Lüfter der Temperatur", "How the fans follow the temperature"));
+                    ui::curve_plot(ui, &mut fans::preset_curve(self.fan.preset), false, snap.temp, self.history.temp_range());
+                });
+                ui.add_space(4.0);
+            }
+            for f in &snap.fans {
+                card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(fan_name(l, &f.id));
+                        ui.heading(fan_name(l, &f.id));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
                     });
-                }
-            });
+                    self.fan_chart(ui, &f.id);
+                });
+                ui.add_space(4.0);
+            }
         } else {
             let mut apply_all = None;
             for f in &snap.fans {
@@ -701,7 +819,8 @@ impl App {
                         ui.heading(fan_name(l, &f.id));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
                     });
-                    changed = ui::curve_plot(ui, &mut curve, true, snap.temp);
+                    changed = ui::curve_plot(ui, &mut curve, true, snap.temp, self.history.temp_range());
+                    self.fan_chart(ui, &f.id);
                     ui.horizontal(|ui| {
                         reset = ui::pill_button(ui, tr(l, "Zurücksetzen", "Reset"), false, 0.0).clicked();
                         all = ui::pill_button(ui, tr(l, "Auf alle Lüfter anwenden", "Apply to all fans"), false, 0.0).clicked();
@@ -731,250 +850,6 @@ impl App {
             self.fan_d.poke();
         }
     }
-
-    fn tab_licht(&mut self, ui: &mut Ui) {
-        let l = self.lang;
-        match &self.status {
-            RgbStatus::Idle | RgbStatus::Loading => {
-                card(ui, |ui| ui.label(tr(l, "Suche Geräte", "Looking for devices")));
-                return;
-            }
-            RgbStatus::Failed(e) => {
-                let missing = e.is_none();
-                let text = match e {
-                    Some(e) if e.contains("not implemented") => tr(l, "Beleuchtung noch nicht bereit", "Lighting is not ready yet"),
-                    Some(_) => tr(l, "Beleuchtung nicht verfügbar", "Lighting unavailable"),
-                    None => tr(l, "Für die Beleuchtung fehlt noch eine Komponente", "Lighting needs one more component"),
-                };
-                if missing && lightsetup::get(&self.light_setup) == lightsetup::Setup::Idle && self.paths.openrgb.join("OpenRGB.exe").is_file() {
-                    self.status = RgbStatus::Idle; // the setup just finished
-                    return;
-                }
-                let setup = lightsetup::get(&self.light_setup);
-                let (mut go, mut retry) = (false, false);
-                card(ui, |ui| {
-                    ui.heading(tr(l, "Beleuchtung", "Lighting"));
-                    if setup == lightsetup::Setup::Running {
-                        ui.label(tr(l, "Wird eingerichtet, das dauert einen Moment", "Setting up, this takes a moment"));
-                        return;
-                    }
-                    ui.label(text);
-                    if let lightsetup::Setup::Failed(f) = setup {
-                        ui.colored_label(ui::ERR, match f {
-                            lightsetup::Fail::Download => tr(l, "Der Download hat nicht geklappt, ist das Internet an?", "The download failed, is the internet connected?"),
-                            lightsetup::Fail::Hash => tr(l, "Die Datei ist nicht die erwartete, es wurde nichts installiert", "The file is not the expected one, nothing was installed"),
-                            lightsetup::Fail::Unpack => tr(l, "Das Entpacken hat nicht geklappt", "Unpacking failed"),
-                            lightsetup::Fail::Install => tr(l, "Der Ordner konnte nicht angelegt werden", "The folder could not be created"),
-                        });
-                    }
-                    if missing {
-                        go = ui::pill_button(ui, tr(l, "Beleuchtung einrichten", "Set up lighting"), true, 0.0).clicked();
-                        ui.label(dim(tr(l, "Einmaliger Download, etwa 22 MB: eine Open-Source-Komponente von openrgb.org", "One-time download, about 22 MB: an open-source component from openrgb.org")));
-                    } else {
-                        retry = ui::pill_button(ui, tr(l, "Erneut versuchen", "Try again"), true, 0.0).clicked();
-                    }
-                });
-                if go {
-                    let ctx = ui.ctx().clone();
-                    lightsetup::start(self.paths.openrgb.clone(), &self.light_setup, move || ctx.request_repaint());
-                }
-                if retry {
-                    self.status = RgbStatus::Idle;
-                }
-                return;
-            }
-            RgbStatus::Ready => {}
-        }
-        let mut ch = false;
-        let mut pick = None;
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(l, "Geräte", "Devices"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(muted(tr(l, "Beleuchtung bereit", "Lighting ready")));
-                    ui::status_dot(ui, ui::OK);
-                });
-            });
-            if self.devices.is_empty() {
-                ui.label(dim(tr(l, "Keine Geräte gefunden", "No devices found")));
-            }
-            egui::ScrollArea::vertical().max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.add_space(2.0);
-                for d in &self.devices {
-                    let sel = d.index == self.rgb.device_index;
-                    let size = vec2(ui.available_width() - 4.0, 40.0);
-                    let r = ui::tile(ui, size, 8.0, sel, |p, r| {
-                        p.text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, &d.name, FontId::proportional(14.0), ui::TEXT);
-                        p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, kind_label(l, &d.kind), FontId::proportional(14.0), ui::TEXT2);
-                    });
-                    if r.clicked() && !sel {
-                        pick = Some(d.index);
-                    }
-                }
-                ui.add_space(2.0);
-            });
-        });
-        if let Some(i) = pick {
-            self.select(i);
-            ch = true;
-        }
-        ui.add_space(4.0);
-        let s = &mut self.rgb;
-        card(ui, |ui| {
-            ui.heading(tr(l, "Effekt", "Effect"));
-            let gap = 8.0;
-            let w = ((ui.available_width() - 4.0 * gap) / 5.0).floor();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for k in Kind::ALL {
-                    let (de, en) = match k {
-                        Kind::Off => ("Aus", "Off"),
-                        Kind::Static => ("Einfarbig", "Solid"),
-                        Kind::Breathing => ("Atmen", "Breathing"),
-                        Kind::Cycle => ("Farbwechsel", "Color cycle"),
-                        Kind::Rainbow => ("Regenbogen", "Rainbow"),
-                    };
-                    if effect_tile(ui, vec2(w, 88.0), k, s.color, tr(l, de, en), s.kind == k).clicked() && s.kind != k {
-                        s.kind = k;
-                        ch = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.add_enabled_ui(s.kind.uses_color(), |ui| {
-                ui.horizontal(|ui| {
-                    row_label(ui, tr(l, "Farbe", "Color"));
-                    ch |= color_row(ui, &mut s.color);
-                });
-            });
-            ui.horizontal(|ui| {
-                row_label(ui, tr(l, "Helligkeit", "Brightness"));
-                ch |= ui::slider(ui, &mut s.brightness, SLIDER_W).changed();
-            });
-            ui.add_enabled_ui(s.kind.uses_speed(), |ui| {
-                ui.horizontal(|ui| {
-                    row_label(ui, tr(l, "Geschwindigkeit", "Speed"));
-                    ch |= ui::slider(ui, &mut s.speed, SLIDER_W).changed();
-                });
-            });
-            if let Some(e) = &self.rgb_err {
-                ui.colored_label(ui::ERR, e);
-            }
-        });
-        let zones: Vec<ZoneInfo> = self.zones.get(&self.rgb.device_index).map(|z| z.iter().filter(|z| z.resizable()).cloned().collect()).unwrap_or_default();
-        if !zones.is_empty() {
-            ui.add_space(4.0);
-            card(ui, |ui| {
-                ui.heading(tr(l, "Angeschlossene LEDs", "Connected LEDs"));
-                ui.label(dim(tr(l, "Adressierbare Anschlüsse (D_LED) leuchten erst, wenn die Anzahl der LEDs bekannt ist", "Addressable headers (D_LED) only light up once the LED count is known")));
-                for z in &zones {
-                    let mut n = self.rgb.leds_of(&z.name);
-                    let before = n;
-                    let mut items = vec![
-                        (24, tr(l, "3 Lüfter (je 8) = 24", "3 fans (8 each) = 24")),
-                        (30, tr(l, "LED-Streifen = 30", "LED strip = 30")),
-                        (0, tr(l, "Nichts angeschlossen = 0", "Nothing connected = 0")),
-                    ];
-                    if !items.iter().any(|p| p.0 == n) {
-                        items.push((n, tr(l, "Eigene Zahl", "Custom number")));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(&z.name);
-                        ui.add(egui::DragValue::new(&mut n).range(z.leds_min..=z.leds_max).suffix(tr(l, " LEDs", " LEDs")));
-                    });
-                    ui::segmented(ui, &mut n, &items, false);
-                    if n != before {
-                        self.rgb.set_leds(&z.name, n.clamp(z.leds_min, z.leds_max));
-                        ch = true;
-                    }
-                }
-            });
-        }
-        if ch {
-            self.rgb_d.poke();
-        }
-    }
-
-    fn tab_ueber(&mut self, ui: &mut Ui) {
-        let l = self.lang;
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Prismglas");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&format!("{} {}", tr(l, "Version", "Version"), env!("CARGO_PKG_VERSION")))));
-            });
-            for t in [
-                tr(l, "Glas: macht Taskleiste, Startmenü und Suche durchsichtig oder milchig", "Glass: makes the taskbar, Start menu and search see-through or frosted"),
-                tr(l, "Änderungen gelten sofort", "Changes apply at once"),
-                tr(l, "Beleuchtung: steuert das RGB deines Mainboards und anderer Geräte", "Lighting: controls the RGB of your mainboard and other devices"),
-                tr(l, "Lüfter: Modus und Kurven, die Steuerung läuft als Windows-Dienst auch bei geschlossenem Fenster", "Fans: mode and curves, the control runs as a Windows service even when the window is closed"),
-                tr(l, "Fenster schließen beendet dieses Programm, die Glas-Wirkung bleibt", "Closing the window ends this program, the glass look stays"),
-            ] {
-                ui.label(t);
-            }
-        });
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.heading(tr(l, "Lizenzen", "Licenses"));
-            for (name, lic) in [
-                ("OpenRGB", tr(l, "GPL-2.0, eigenes Programm, openrgb.org", "GPL-2.0, separate program, openrgb.org")),
-                (tr(l, "PawnIO-Module", "PawnIO modules"), "LGPL-2.1"),
-                ("Unslop", "CC BY 4.0, Damir Sokolovsky"),
-                (tr(l, "WirelessBattery-Fork", "WirelessBattery fork"), "GPL-3.0"),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    ui.label(dim(lic));
-                });
-            }
-        });
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.heading(tr(l, "Ordner", "Folders"));
-            let rgb_dir = self.paths.rgb.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            let cfg_dir = self.paths.config.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            for (de, en, dir) in [
-                ("Config-Ordner öffnen", "Open config folder", cfg_dir),
-                ("Beleuchtungs-Ordner öffnen", "Open lighting folder", rgb_dir),
-                ("Log-Ordner öffnen", "Open log folder", self.paths.logs.clone()),
-            ] {
-                ui.horizontal(|ui| {
-                    if ui::pill_button(ui, tr(l, de, en), false, 240.0).clicked() {
-                        open_folder(&dir);
-                    }
-                    ui.label(dim(&dir.display().to_string()));
-                });
-            }
-        });
-    }
-}
-
-/// Effect tile: radius 12, padding 8, so the preview strip gets 4. The strip shows the effect as it looks on the LEDs.
-fn effect_tile(ui: &mut Ui, size: egui::Vec2, k: Kind, color: [u8; 3], label: &str, sel: bool) -> egui::Response {
-    ui::tile(ui, size, 12.0, sel, |p, r| {
-        let pv = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.max.x - 8.0, r.min.y + 48.0));
-        let c = rgb(color);
-        let dark = Color32::from_rgb(14, 14, 20);
-        let shape = match k {
-            Kind::Off => ui::rrect_grad(pv, 4.0, 2, |_, _| Color32::from_rgb(20, 20, 28)),
-            Kind::Static => ui::rrect_grad(pv, 4.0, 2, |_, _| c),
-            Kind::Breathing => ui::rrect_grad(pv, 4.0, 3, |u, _| dark.lerp_to_gamma(c, 1.0 - (u * 2.0 - 1.0).abs())),
-            Kind::Cycle => ui::rrect_grad(pv, 4.0, 4, |u, _| hue(u)),
-            Kind::Rainbow => ui::rrect_grad(pv, 4.0, 13, |u, _| hue(u)),
-        };
-        p.add(shape);
-        p.rect_stroke(pv, 4, Stroke::new(1.0, ui::w(40)), StrokeKind::Inside);
-        let col = if sel { ui::TEXT } else { ui::TEXT2 };
-        p.text(pos2(r.center().x, r.bottom() - 20.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), col);
-    })
-}
-
-/// Fully saturated color at hue `h` (0..=1).
-fn hue(h: f32) -> Color32 {
-    let ch = |o: f32| ((((h * 6.0 + o) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0) * 255.0) as u8;
-    Color32::from_rgb(ch(0.0), ch(4.0), ch(2.0))
 }
 
 impl eframe::App for App {
@@ -991,6 +866,7 @@ impl eframe::App for App {
             self.flush_fans();
         }
         self.poll_fans(&ctx);
+        self.poll_sys(&ctx);
         if self.tab == Tab::Licht && matches!(self.status, RgbStatus::Idle) {
             self.start_rgb(&ctx);
         }
@@ -1004,10 +880,12 @@ impl eframe::App for App {
             let tab = self.tab;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.push_id(tab as u8, |ui| match tab {
+                    Tab::Overview => self.tab_overview(ui),
                     Tab::Glas => self.tab_glas(ui),
                     Tab::Licht => self.tab_licht(ui),
                     Tab::Fans => self.tab_fans(ui),
-                    Tab::Ueber => self.tab_ueber(ui),
+                    Tab::Drivers => self.tab_drivers(ui),
+                    Tab::Settings => self.tab_settings(ui),
                 });
             });
         });
@@ -1027,6 +905,8 @@ impl Drop for App {
         }
         if self.rgb_d.0.is_some() {
             self.flush_rgb();
+        } else if self.blink.is_some() {
+            self.send_lights();
         }
         if self.fan_d.0.is_some() {
             self.flush_fans();
@@ -1058,7 +938,7 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{light::hue, *};
 
     #[test]
     fn icon_and_hue() {
@@ -1086,5 +966,50 @@ mod tests {
         assert!(!d.due(&ctx));
         std::thread::sleep(Duration::from_millis(170));
         assert!(d.due(&ctx) && !d.due(&ctx));
+    }
+
+    /// Clicks through the Lighting tab without a window: pick a connector, blink, place it, color it; then "Everything".
+    #[test]
+    fn lighting_by_mouse() {
+        use crate::config::{Place, RgbState};
+        let dir = std::env::temp_dir().join(format!("prismglas-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = |n: &str| dir.join(n);
+        let paths = Paths { config: f("config.txt"), rgb: f("lights.txt"), fans: f("fans.json"), openrgb: f("x"), prefs: f("app.txt"), battery: f("b"), logs: f("l") };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), paths, Tab::Licht, None, true);
+        assert!(app.lang == Lang::En);
+        let mut frame = eframe::Frame::_new_kittest();
+        // Widget ids settle in the first frames; a click is press and release in frames of their own.
+        let mut run = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 1211.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame)).textures_delta.clear();
+        };
+        let mut click = |app: &mut App, x: f32, y: f32| {
+            let b = |pressed| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [vec![], vec![egui::Event::PointerMoved(pos2(x, y))], vec![b(true)], vec![b(false)], vec![]] {
+                run(app, e);
+            }
+        };
+        click(&mut app, 592.0, 442.0);
+        assert_eq!(app.sel_zone.as_deref(), Some("D_LED1"));
+        click(&mut app, 400.0, 598.0);
+        assert!(app.blink.is_some(), "blinks");
+        click(&mut app, 266.0, 525.0);
+        assert!(app.blink.is_none());
+        let key = "B760 GAMING X DDR4";
+        assert_eq!(app.rgb.device(key).unwrap().zone("D_LED1").unwrap().place, Some(Place::Front));
+        click(&mut app, 772.0, 785.0);
+        let d = app.rgb.device(key).unwrap().clone();
+        assert_eq!((d.light_of("D_LED1").kind, d.light_of("LED_C1").kind), (Kind::Rainbow, Kind::Static), "only this connector");
+        click(&mut app, 592.0, 406.0);
+        assert_eq!(app.sel_zone, None);
+        click(&mut app, 80.0, 785.0);
+        let d = app.rgb.device(key).unwrap().clone();
+        assert_eq!((d.light.kind, d.light_of("D_LED1").kind), (Kind::Off, Kind::Off), "everything means everything");
+        app.flush_rgb();
+        assert_eq!(config::load_rgb(&f("lights.txt")), Some(RgbState { devices: vec![d] }));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

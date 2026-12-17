@@ -2,7 +2,8 @@
 //! (OpenRGB through `prismglas-rgb`). Lives only while the window is open.
 //!   prismglas.exe                       the window
 //!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log)
-//! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab glas|licht|fans|ueber`,
+//!   prismglas.exe --install-drivers IDS headless, elevated: install these Windows Update drivers
+//! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab overview|glas|licht|fans|drivers|settings`,
 //! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
 #![windows_subsystem = "windows"]
 
@@ -12,7 +13,9 @@ mod fans;
 mod fansvc;
 mod lightsetup;
 mod rgbwork;
+mod sysinfo;
 mod ui;
+mod update;
 
 use app::{App, Lang, Paths, Tab};
 use std::path::PathBuf;
@@ -72,10 +75,11 @@ fn env_dir(var: &str) -> PathBuf {
 fn paths(a: &Args) -> Paths {
     let roaming = env_dir("APPDATA");
     let local = env_dir("LOCALAPPDATA").join("prismglas");
-    let rgb = a.rgb.clone().unwrap_or_else(|| roaming.join("prismglas").join("rgb.json"));
+    let rgb = a.rgb.clone().unwrap_or_else(|| roaming.join("prismglas").join("lights.txt"));
     Paths {
         config: a.config.clone().unwrap_or_else(|| roaming.join("glasleiste").join("config.txt")),
-        lang: rgb.with_file_name("app.txt"),
+        prefs: rgb.with_file_name("app.txt"),
+        battery: roaming.join("glasleiste").join("battery.txt"),
         fans: a.fans.clone().unwrap_or_else(|| roaming.join("prismglas").join("fans.json")),
         rgb,
         openrgb: a.openrgb.clone().unwrap_or_else(|| local.join("openrgb")),
@@ -88,8 +92,12 @@ fn apply(p: &Paths) -> Result<(), String> {
     let Some(state) = config::load_rgb(&p.rgb) else { return Ok(()) }; // nothing saved, nothing to do
     let mgr = prismglas_rgb::RgbManager::start(&p.openrgb).map_err(|e| format!("start: {e}"))?;
     let r = mgr.devices().map_err(|e| format!("devices: {e}")).and_then(|devs| {
-        let dev = state.resolve(&devs).ok_or_else(|| format!("device '{}' (#{}) not found", state.device_name, state.device_index))?;
-        rgbwork::apply_state(&mgr, dev, &state).map_err(|e| format!("apply: {e}"))
+        let failed: Vec<String> = devs
+            .iter()
+            .zip(config::device_keys(&devs))
+            .filter_map(|(d, key)| Some(format!("{key}: {}", rgbwork::apply_state(&mgr, d.index, state.device(&key)?).err()?)))
+            .collect();
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
     });
     std::thread::sleep(std::time::Duration::from_secs(3));
     mgr.stop();
@@ -98,6 +106,9 @@ fn apply(p: &Paths) -> Result<(), String> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(ids) = argv.strip_prefix(&[sysinfo::INSTALL_ARG.to_string()]).and_then(|r| r.first()) {
+        std::process::exit(sysinfo::install_elevated(ids) as i32);
+    }
     let a = parse_args(&argv);
     let p = paths(&a);
     if a.apply {
@@ -138,6 +149,6 @@ fn main() {
             .with_icon(eframe::egui::IconData { rgba: app::icon_rgba(64), width: 64, height: 64 }),
         ..Default::default()
     };
-    let (tab, lang, demo) = (a.tab.unwrap_or(Tab::Glas), a.lang, a.demo);
+    let (tab, lang, demo) = (a.tab.unwrap_or(Tab::Overview), a.lang, a.demo);
     let _ = eframe::run_native(TITLE, native, Box::new(move |cc| Ok(Box::new(App::new(cc, p, tab, lang, demo)))));
 }

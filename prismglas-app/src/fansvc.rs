@@ -12,7 +12,6 @@ use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject}
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const EXE: &str = "prismglas-fansvc.exe";
 const PIPE_BUSY: i32 = 231;
 
@@ -107,13 +106,18 @@ pub fn run_elevated(verb: &'static str, st: &JobState, repaint: impl Fn() + Send
     };
     set(Job::Running);
     let _ = std::thread::Builder::new().name("prismglas-fansvc-setup".into()).spawn(move || {
-        set(elevated(&exe, verb));
+        set(match elevated(&exe, verb, 120_000) {
+            Ok(0) => Job::Idle,
+            Ok(code) => Job::Failed(format!("exit code {code}")),
+            Err(j) => j,
+        });
         repaint();
     });
 }
 
-fn elevated(exe: &std::path::Path, verb: &str) -> Job {
-    let (file, args) = (wide(&exe.to_string_lossy()), wide(verb));
+/// Runs `exe <args>` with administrator rights and waits. The exit code, or why it did not run.
+pub fn elevated(exe: &std::path::Path, args: &str, wait_ms: u32) -> Result<u32, Job> {
+    let (file, args) = (wide(&exe.to_string_lossy()), wide(args));
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -124,24 +128,20 @@ fn elevated(exe: &std::path::Path, verb: &str) -> Job {
         ..Default::default()
     };
     // SAFETY: SHELLEXECUTEINFOW is filled completely and the buffers outlive the call. The process handle is ours (NOCLOSEPROCESS)
-    // and closed once below; the wait is limited to two minutes.
+    // and closed once below; the wait is limited.
     unsafe {
         match ShellExecuteExW(&mut sei) {
             Ok(()) if !sei.hProcess.is_invalid() => {}
-            Ok(()) => return Job::Failed("not started".into()),
-            Err(e) if e.code() == HRESULT::from_win32(1223) => return Job::Declined, // ERROR_CANCELLED
-            Err(e) => return Job::Failed(e.to_string()),
+            Ok(()) => return Err(Job::Failed("not started".into())),
+            Err(e) if e.code() == HRESULT::from_win32(1223) => return Err(Job::Declined), // ERROR_CANCELLED
+            Err(e) => return Err(Job::Failed(e.to_string())),
         }
         let h: HANDLE = sei.hProcess;
-        WaitForSingleObject(h, 120_000);
+        WaitForSingleObject(h, wait_ms);
         let mut code = 1u32;
         let ok = GetExitCodeProcess(h, &mut code).is_ok();
         let _ = CloseHandle(h);
-        if ok && code == 0 {
-            Job::Idle
-        } else {
-            Job::Failed(format!("exit code {code}"))
-        }
+        if ok { Ok(code) } else { Err(Job::Failed("no exit code".into())) }
     }
 }
 

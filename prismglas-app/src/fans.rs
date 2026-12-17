@@ -107,7 +107,7 @@ impl FanBackend for Demo {
                 FanStatus { rpm: Some(u32::from(shown) * 22 + 40 + ((t * 3.0 + i as f32).sin().abs() * 30.0) as u32), percent: pct, id }
             })
             .collect();
-        Snapshot { status: BackendStatus::Running, fans, temp: Some(temp), state: Some(self.state.clone()), version: Some(crate::fansvc::APP_VERSION.into()), error: None }
+        Snapshot { status: BackendStatus::Running, fans, temp: Some(temp), state: Some(self.state.clone()), version: Some(prismglas_fan::VERSION.into()), error: None }
     }
     fn set(&mut self, state: &FanState) -> Result<(), String> {
         self.state = state.clone();

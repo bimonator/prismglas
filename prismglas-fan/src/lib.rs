@@ -6,6 +6,9 @@
 //! Writing exists only for the control service: `SuperIo::detect_control` / `FanHardware::open_control`; everything else stays read only.
 //! `state` = fans.json model + curves, `control` = the safe control loop, `proto` = the pipe line format.
 
+/// Version of the fan service. The app asks for an update only when this changes, so raise it only with the service.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod control;
 pub mod proto;
 pub mod state;

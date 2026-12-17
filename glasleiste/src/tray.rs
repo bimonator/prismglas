@@ -144,8 +144,10 @@ fn open_settings() {
 /// SAFETY (caller): UI thread of `hwnd`.
 unsafe fn show_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else { return };
-    let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Einstellungen"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Beenden"));
+    // English unless the app is set to German.
+    let de = std::env::var_os("APPDATA").is_some_and(|d| std::fs::read_to_string(PathBuf::from(d).join("prismglas").join("app.txt")).is_ok_and(|t| t.lines().any(|l| l.trim() == "lang=de")));
+    let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, if de { w!("Einstellungen") } else { w!("Settings") });
+    let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, if de { w!("Beenden") } else { w!("Quit") });
     let _ = SetMenuDefaultItem(menu, ID_SETTINGS as u32, 0);
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);

@@ -80,7 +80,7 @@ and `line=off` (default) its Fill becomes a transparent SolidColorBrush; origina
 ## Tray icon (starter, `glasleiste/src/tray.rs`)
 `run` spawns a thread with a hidden top-level window (not message-only: needs the `TaskbarCreated` broadcast),
 classic `Shell_NotifyIconW` callbacks, icon drawn at runtime (32x32 DIB -> CreateIconIndirect). Double click or
-menu "Einstellungen" starts `prismglas.exe` (fallback `glasleiste-settings.exe`; same folder; `--config` passed on; `run` also starts `prismglas.exe --apply` once if rgb.json exists), "Beenden" =
+menu "Settings" starts `prismglas.exe` (fallback `glasleiste-settings.exe`; same folder; `--config` passed on; `run` also starts `prismglas.exe --apply` once if lights.txt or the old rgb.json exists), "Quit" =
 `process::exit` (DLL restores the taskbar). Settings app is single-instance (`Local\GlasleisteSettings` mutex,
 raises the existing window). `glasleiste tray-test` shows only the tray icon (no injection).
 
@@ -155,7 +155,7 @@ Window with tabs Glas / Beleuchtung / Lüfter / Über; replaces `glasleiste-sett
 start_tint search_mode search_tint settings settings_mode settings_tint explorer`; no `search_*` keys = "search follows Start menu"). Lighting state:
 `%APPDATA%\prismglas\rgb.json`; UI language: `%APPDATA%\prismglas\app.txt`. All `prismglas_rgb` calls run in one worker thread.
 OpenRGB: `%LOCALAPPDATA%\prismglas\openrgb` (`scripts\get-openrgb.ps1`) or `--openrgb-dir`.
-Options: `--apply` (headless, errors -> `%LOCALAPPDATA%\prismglas\apply.log`; `glasleiste run` starts it once if rgb.json exists),
+Options: `--apply` (headless, errors -> `%LOCALAPPDATA%\prismglas\apply.log`; `glasleiste run` starts it once if lights.txt or the old rgb.json exists),
 `--config`, `--rgb-config`, `--openrgb-dir`, `--fan-config`, `--tab glas|licht|fans|ueber`, `--lang de|en`, `--demo` (fake devices).
 Single instance via `Local\Prismglas` + window class `Window Class` (winit default) / title `Prismglas`.
 No own manifest (rustc already embeds one; a second one breaks the link); winit sets per-monitor DPI at runtime.
@@ -193,3 +193,21 @@ user-writable folder. State in `%ProgramData%\Prismglas` (`fans.json`, `original
 One exe with all files embedded. Files in use (DLL in Explorer) are renamed to `*.oldN`, then Explorer and the hosts are restarted. Starts `glasleiste run` directly
 with no window: `conhost --headless` ends at once when started from a window program without standard handles. Update tested live; a first install on a
 clean PC and `/uninstall` are not tested.
+
+## Lighting per connector (`prismglas-rgb`, OpenRGB SDK protocol 6)
+Since protocol 6 every zone has its own mode list (`UPDATEZONEMODE` 1103), on RGB Fusion 2 boards as a hardware effect. Controllers are addressed by
+unique id, not index. A device-wide mode does not clear zone modes: zones without an own look are reset with mode index -1 first.
+`lights.txt`: `device=<name>|<effect>|<RRGGBB>|<speed>|<brightness>`, `zone=<name>|<leds>|<place>|<own look or empty>`; "#2" = second device of that name.
+Without it the app reads `rgb.json` of version 0.1. The board cannot know where a strip is, so the user places it (`identify` blinks one zone).
+Not supported here: Sharkoon Skiller SGK25 (258A:0049, id shared by many keyboards; wrong commands could damage it, so no own protocol).
+
+## Overview and drivers (`prismglas-sys`)
+NVMe health log through `IOCTL_STORAGE_QUERY_PROPERTY` with access 0: no administrator rights. SATA SMART would need them, so only the temperature.
+Drivers only through the Windows Update Agent; installing starts `prismglas.exe --install-drivers <GUIDs>` elevated, it searches again and installs only
+what Windows Update offers for this PC. The Gigabyte site answers automated requests with 403, so there is only a link. No BIOS updates on purpose.
+
+## Updates (`prismglas-app/src/update.rs`, `scripts/release.ps1`)
+`releases/latest` of the repository -> tag newer than the app -> `Prismglas-Setup.exe`, SHA256 compared with the `digest` GitHub publishes -> setup with
+`/quiet /open`. Anonymous first; a private repository answers 404, then `gh` (signed-in developer) is asked. The hash protects against broken or swapped
+downloads, not against a taken-over GitHub account: keep 2FA on.
+`prismglas_fan::VERSION` is the version of the fan service. Raise it only when the service changes, otherwise every update asks for administrator rights.

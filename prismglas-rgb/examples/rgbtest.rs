@@ -1,6 +1,6 @@
-//! Live test: rgbtest list | zones | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo
+//! Live test: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo
 //! OpenRGB dir: env OPENRGB_DIR or the repo's third_party copy.
-use prismglas_rgb::{Effect, Rgb, RgbManager};
+use prismglas_rgb::{Effect, Rgb, RgbManager, ZoneEffect};
 use std::{path::PathBuf, time::Duration};
 
 fn num(a: &[String], i: usize) -> u8 {
@@ -21,11 +21,13 @@ fn main() {
     });
     let rgb = |i| Rgb(num(&a, i), num(&a, i + 1), num(&a, i + 2));
     let run = |dev: u32, e: Effect| {
-        match mgr.apply(dev, e, 100) {
+        match mgr.apply(dev, e, a.get(4).and_then(|s| s.parse().ok()).unwrap_or(100)) {
             Ok(()) => println!("{e:?} -> {}", mgr.state(dev).unwrap_or_else(|e| format!("state error: {e}"))),
             Err(err) => println!("{e:?} FAILED: {err}"),
         }
     };
+    // active zone modes (marked `*`) read back from the server
+    let active = || mgr.describe(0).unwrap_or_default().lines().filter(|l| l.starts_with("zone ") || l.contains("zone mode") && l.contains('*')).map(str::to_string).collect::<Vec<_>>().join("\n");
     match a.first().map(String::as_str) {
         Some("list") => match mgr.devices() {
             Ok(ds) => {
@@ -45,6 +47,35 @@ fn main() {
             }
             Err(e) => println!("devices failed: {e}"),
         },
+        // zone modes of every device (zone lines only)
+        Some("zonemodes") => match mgr.devices() {
+            Ok(ds) => {
+                for d in ds {
+                    println!("== device {} {} zone_modes={}", d.index, d.name, d.zone_modes);
+                    for l in mgr.describe(d.index).unwrap_or_else(|e| e.to_string()).lines().filter(|l| l.contains("zone ")) {
+                        println!("{l}");
+                    }
+                }
+            }
+            Err(e) => println!("devices failed: {e}"),
+        },
+        Some("identify") => {
+            let z = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            match mgr.identify(0, z) {
+                Ok(()) => println!("identify {z} -> {}\n{}", mgr.state(0).unwrap_or_else(|e| format!("state error: {e}")), active()),
+                Err(e) => println!("identify FAILED: {e}"),
+            }
+        }
+        // zone 0 red, zone 1 blue, rest green (static)
+        Some("two") => {
+            let zones = mgr.zones(0).unwrap_or_default();
+            let own: Vec<ZoneEffect> = zones.iter().take(2).zip([Rgb(255, 0, 0), Rgb(0, 0, 255)]).map(|(z, c)| ZoneEffect { zone: z.name.clone(), effect: Effect::Static(c), brightness: 100 }).collect();
+            let sizes: Vec<(String, u32)> = zones.iter().filter(|z| z.resizable()).map(|z| (z.name.clone(), z.leds_count)).collect();
+            match mgr.apply_zones(0, Effect::Static(Rgb(0, 255, 0)), 100, &sizes, &own) {
+                Ok(()) => println!("two -> {}\n{}", mgr.state(0).unwrap_or_else(|e| format!("state error: {e}")), active()),
+                Err(e) => println!("two FAILED: {e}"),
+            }
+        }
         // live N1 N2: set D_LED1/D_LED2 LED counts, then red/green/blue 3 s each (read back), then white.
         Some("live") => {
             let n = |i: usize| a.get(i).and_then(|s: &String| s.parse().ok()).unwrap_or(24u32);
@@ -82,7 +113,7 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(1500));
             }
         }
-        _ => eprintln!("usage: rgbtest list | zones | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo"),
+        _ => eprintln!("usage: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo"),
     }
     mgr.stop();
 }

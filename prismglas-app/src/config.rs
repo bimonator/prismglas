@@ -1,4 +1,4 @@
-//! `config.txt` of the DLL (`key=value`, `#` comment) and the small `rgb.json`.
+//! `config.txt` of the DLL (`key=value`, `#` comment) the lighting (`lights.txt`) and the app's own settings (`app.txt`).
 //! Read: tolerant (bad lines ignored). Write: atomic (temp + rename), every line we do not manage
 //! (comments, unknown keys, order) stays exactly as it was.
 
@@ -66,7 +66,7 @@ pub struct Glass {
     /// File Explorer windows: glass tab strip and address bar (`explorer=`), no own look.
     pub explorer_on: bool,
     pub line: bool,
-    /// `battery=` is not shown in the GUI; the value is only kept (missing = on).
+    /// Battery levels in the taskbar (`battery=`, missing = on).
     pub battery: bool,
 }
 
@@ -267,7 +267,7 @@ pub fn save_glass(path: &Path, g: &Glass) -> std::io::Result<()> {
     write_atomic(path, &g.render(&old))
 }
 
-// ---------------------------------------------------------------- rgb.json
+// ---------------------------------------------------------------- lights.txt
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -300,79 +300,22 @@ impl Kind {
     }
 }
 
-/// Last lighting choice, kept for `--apply` at logon.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RgbState {
-    pub device_index: u32,
-    pub device_name: String,
+/// One look: effect, color, speed, brightness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
     pub kind: Kind,
     pub color: [u8; 3],
     pub speed: u8,
     pub brightness: u8,
-    /// LED count per addressable connector (zone name -> count). Missing = `DEFAULT_LEDS`.
-    pub zone_leds: Vec<(String, u32)>,
 }
 
-/// Count for an addressable header nobody configured yet (one LED strip).
-pub const DEFAULT_LEDS: u32 = 30;
-
-impl Default for RgbState {
+impl Default for Light {
     fn default() -> Self {
-        RgbState { device_index: 0, device_name: String::new(), kind: Kind::Static, color: [0x7C, 0x5C, 0xFF], speed: 50, brightness: 100, zone_leds: Vec::new() }
+        Light { kind: Kind::Static, color: [0x7C, 0x5C, 0xFF], speed: 50, brightness: 100 }
     }
 }
 
-pub(crate) use prismglas_fan::state::{json_get, json_str};
-
-impl RgbState {
-    pub fn parse(text: &str) -> RgbState {
-        let mut s = RgbState::default();
-        let num = |k: &str| json_get(text, k).and_then(|v| v.parse::<u32>().ok());
-        s.device_index = num("device_index").unwrap_or(s.device_index);
-        s.device_name = json_get(text, "device_name").unwrap_or(s.device_name);
-        s.kind = json_get(text, "effect").and_then(|v| Kind::parse(&v)).unwrap_or(s.kind);
-        if let Some(c) = json_get(text, "color").and_then(|v| parse_tint(&format!("{}FF", v.trim_start_matches('#')))) {
-            s.color = [c[0], c[1], c[2]];
-        }
-        s.speed = num("speed").map_or(s.speed, |v| v.min(100) as u8);
-        s.brightness = num("brightness").map_or(s.brightness, |v| v.min(100) as u8);
-        // "D_LED1=24,D_LED2=30"; bad entries are skipped.
-        s.zone_leds = json_get(text, "zone_leds")
-            .map(|v| v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(n, c)| Some((n.trim().to_string(), c.trim().parse().ok()?))).collect())
-            .unwrap_or_default();
-        s
-    }
-
-    pub fn to_text(&self) -> String {
-        let [r, g, b] = self.color;
-        format!(
-            "{{\"device_index\":{},\"device_name\":{},\"effect\":\"{}\",\"color\":\"{r:02X}{g:02X}{b:02X}\",\"speed\":{},\"brightness\":{},\"zone_leds\":{}}}\n",
-            self.device_index,
-            json_str(&self.device_name),
-            self.kind.name(),
-            self.speed,
-            self.brightness,
-            json_str(&self.zone_leds.iter().map(|(n, c)| format!("{n}={c}")).collect::<Vec<_>>().join(","))
-        )
-    }
-
-    /// LED count of one connector as saved (or the default).
-    pub fn leds_of(&self, zone: &str) -> u32 {
-        self.zone_leds.iter().find(|(n, _)| n == zone).map_or(DEFAULT_LEDS, |e| e.1)
-    }
-
-    pub fn set_leds(&mut self, zone: &str, count: u32) {
-        match self.zone_leds.iter_mut().find(|(n, _)| n == zone) {
-            Some(e) => e.1 = count,
-            None => self.zone_leds.push((zone.to_string(), count)),
-        }
-    }
-
-    /// Counts to send for the resizable zones of a device (clamped to the device's limits).
-    pub fn sizes_for(&self, zones: &[ZoneInfo]) -> Vec<(String, u32)> {
-        zones.iter().filter(|z| z.resizable()).map(|z| (z.name.clone(), self.leds_of(&z.name).clamp(z.leds_min, z.leds_max))).collect()
-    }
-
+impl Light {
     pub fn effect(&self) -> Effect {
         let color = Rgb(self.color[0], self.color[1], self.color[2]);
         let speed = self.speed;
@@ -385,22 +328,215 @@ impl RgbState {
         }
     }
 
-    /// Device by saved name (the index can shift when hardware changes), else by saved index.
-    pub fn resolve(&self, devs: &[Device]) -> Option<u32> {
-        devs.iter()
-            .find(|d| !self.device_name.is_empty() && d.name == self.device_name)
-            .or_else(|| devs.iter().find(|d| d.index == self.device_index))
-            .map(|d| d.index)
+    /// `static|7C5CFF|50|100`; bad parts keep their default.
+    fn parse<'a>(mut f: impl Iterator<Item = &'a str>) -> Option<Light> {
+        let mut l = Light { kind: Kind::parse(f.next()?)?, ..Light::default() };
+        if let Some(c) = f.next().and_then(|v| parse_tint(&format!("{v}FF"))) {
+            l.color = [c[0], c[1], c[2]];
+        }
+        let mut pct = |d: u8| f.next().and_then(|v| v.parse::<u32>().ok()).map_or(d, |v| v.min(100) as u8);
+        l.speed = pct(l.speed);
+        l.brightness = pct(l.brightness);
+        Some(l)
+    }
+
+    fn text(&self) -> String {
+        let [r, g, b] = self.color;
+        format!("{}|{r:02X}{g:02X}{b:02X}|{}|{}", self.kind.name(), self.speed, self.brightness)
     }
 }
 
-/// `None` = no saved state (file missing/unreadable).
+/// Where a connector shines in the case picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Top,
+    Rear,
+    Cooler,
+    Memory,
+    Graphics,
+    Front,
+    Bottom,
+}
+
+impl Place {
+    pub const ALL: [Place; 7] = [Place::Top, Place::Rear, Place::Cooler, Place::Memory, Place::Graphics, Place::Front, Place::Bottom];
+    fn name(self) -> &'static str {
+        match self {
+            Place::Top => "top",
+            Place::Rear => "rear",
+            Place::Cooler => "cooler",
+            Place::Memory => "memory",
+            Place::Graphics => "graphics",
+            Place::Front => "front",
+            Place::Bottom => "bottom",
+        }
+    }
+}
+
+/// One connector of a device; nothing set = not configured yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZoneCfg {
+    pub name: String,
+    /// LED count of an addressable connector. Missing = `DEFAULT_LEDS`.
+    pub leds: Option<u32>,
+    pub place: Option<Place>,
+    /// Own look; `None` = like the device.
+    pub own: Option<Light>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceCfg {
+    /// Name, from the second device with the same name on with " #2" (two memory sticks).
+    pub key: String,
+    pub light: Light,
+    pub zones: Vec<ZoneCfg>,
+}
+
+impl DeviceCfg {
+    pub fn zone(&self, name: &str) -> Option<&ZoneCfg> {
+        self.zones.iter().find(|z| z.name == name)
+    }
+
+    pub fn zone_mut(&mut self, name: &str) -> &mut ZoneCfg {
+        let i = self.zones.iter().position(|z| z.name == name).unwrap_or_else(|| {
+            self.zones.push(ZoneCfg { name: name.into(), ..ZoneCfg::default() });
+            self.zones.len() - 1
+        });
+        &mut self.zones[i]
+    }
+
+    /// LED count of one connector as saved (or the default).
+    pub fn leds_of(&self, zone: &str) -> u32 {
+        self.zone(zone).and_then(|z| z.leds).unwrap_or(DEFAULT_LEDS)
+    }
+
+    /// Counts to send for the resizable zones of a device (clamped to the device's limits).
+    pub fn sizes_for(&self, zones: &[ZoneInfo]) -> Vec<(String, u32)> {
+        zones.iter().filter(|z| z.resizable()).map(|z| (z.name.clone(), self.leds_of(&z.name).clamp(z.leds_min, z.leds_max))).collect()
+    }
+
+    /// What a connector shows: its own look or that of the device.
+    pub fn light_of(&self, zone: &str) -> Light {
+        self.zone(zone).and_then(|z| z.own).unwrap_or(self.light)
+    }
+}
+
+/// Last lighting choice, kept for `--apply` at logon. Holds only devices the user has set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RgbState {
+    pub devices: Vec<DeviceCfg>,
+}
+
+/// Count for an addressable header nobody configured yet (one LED strip).
+pub const DEFAULT_LEDS: u32 = 30;
+
+pub(crate) use prismglas_fan::state::json_get;
+
+/// Keys for a device list, in its order.
+pub fn device_keys(devs: &[Device]) -> Vec<String> {
+    devs.iter()
+        .enumerate()
+        .map(|(i, d)| match devs[..i].iter().filter(|e| e.name == d.name).count() {
+            0 => field(&d.name),
+            n => format!("{} #{}", field(&d.name), n + 1),
+        })
+        .collect()
+}
+
+/// Names come from the hardware; `|` and line breaks would break the file format.
+fn field(s: &str) -> String {
+    s.chars().map(|c| if c == '|' || c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+impl RgbState {
+    pub fn device(&self, key: &str) -> Option<&DeviceCfg> {
+        self.devices.iter().find(|d| d.key == key)
+    }
+
+    pub fn device_mut(&mut self, key: &str) -> &mut DeviceCfg {
+        let i = self.devices.iter().position(|d| d.key == key).unwrap_or_else(|| {
+            self.devices.push(DeviceCfg { key: key.into(), ..DeviceCfg::default() });
+            self.devices.len() - 1
+        });
+        &mut self.devices[i]
+    }
+
+    /// `device=<name>|<look>`, then `zone=<name>|<leds>|<place>|<own look>` per connector of it. Bad lines are skipped.
+    pub fn parse(text: &str) -> RgbState {
+        let mut s = RgbState::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.trim().split_once('=') else { continue };
+            let mut f = v.split('|');
+            let name = f.next().unwrap_or_default().to_string();
+            match (k, s.devices.last_mut()) {
+                _ if name.is_empty() => {}
+                ("device", _) => s.devices.push(DeviceCfg { key: name, light: Light::parse(f).unwrap_or_default(), zones: Vec::new() }),
+                ("zone", Some(d)) => {
+                    let leds = f.next().and_then(|v| v.parse().ok());
+                    let place = f.next().and_then(|v| Place::ALL.into_iter().find(|p| p.name() == v));
+                    d.zones.push(ZoneCfg { name, leds, place, own: Light::parse(f) });
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut o = String::new();
+        for d in &self.devices {
+            o += &format!("device={}|{}\n", d.key, d.light.text());
+            for z in &d.zones {
+                let leds = z.leds.map(|n| n.to_string()).unwrap_or_default();
+                o += &format!("zone={}|{leds}|{}|{}\n", z.name, z.place.map_or("", Place::name), z.own.map(|l| l.text()).unwrap_or_default());
+            }
+        }
+        o
+    }
+
+    /// `rgb.json` of version 0.1: one device, one look.
+    fn parse_v1(text: &str) -> Option<RgbState> {
+        let get = |k: &str| json_get(text, k);
+        let parts = [get("effect")?, get("color").unwrap_or_default(), get("speed").unwrap_or_default(), get("brightness").unwrap_or_default()];
+        let mut d = DeviceCfg { key: field(&get("device_name")?), light: Light::parse(parts.iter().map(String::as_str))?, zones: Vec::new() };
+        for (n, c) in get("zone_leds").unwrap_or_default().split(',').filter_map(|e| e.split_once('=')) {
+            d.zone_mut(n.trim()).leds = c.trim().parse().ok();
+        }
+        Some(RgbState { devices: vec![d] })
+    }
+}
+
+/// `None` = no saved state. Without `path` the file of version 0.1 next to it is read.
 pub fn load_rgb(path: &Path) -> Option<RgbState> {
-    std::fs::read_to_string(path).ok().map(|t| RgbState::parse(&t))
+    match std::fs::read_to_string(path) {
+        Ok(t) => Some(RgbState::parse(&t)),
+        Err(_) => RgbState::parse_v1(&std::fs::read_to_string(path.with_file_name("rgb.json")).ok()?),
+    }
 }
 
 pub fn save_rgb(path: &Path, s: &RgbState) -> std::io::Result<()> {
     write_atomic(path, &s.to_text())
+}
+
+// ---------------------------------------------------------------- app.txt
+
+/// Settings of the app itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub german: bool,
+    /// Look for a new version when the app opens.
+    pub updates: bool,
+}
+
+impl Prefs {
+    pub fn load(path: &Path) -> Prefs {
+        let t = std::fs::read_to_string(path).unwrap_or_default().to_ascii_lowercase();
+        let has = |s: &str| t.lines().any(|l| l.trim() == s);
+        Prefs { german: has("lang=de"), updates: !has("updates=off") }
+    }
+    pub fn save(self, path: &Path) -> std::io::Result<()> {
+        write_atomic(path, &format!("lang={}\nupdates={}\n", if self.german { "de" } else { "en" }, if self.updates { "on" } else { "off" }))
+    }
 }
 
 #[cfg(test)]
@@ -494,33 +630,54 @@ mod tests {
     }
 
     #[test]
-    fn zone_leds_old_file_and_sizes() {
-        // file written before zone_leds existed
-        let old = RgbState::parse("{\"device_index\":1,\"effect\":\"static\",\"color\":\"FF0000\",\"speed\":5,\"brightness\":9}");
-        assert!(old.zone_leds.is_empty());
-        assert_eq!(old.leds_of("D_LED1"), DEFAULT_LEDS);
-        let z = |n: &str, min, max| ZoneInfo { index: 0, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
-        let zones = [z("D_LED1", 0, 1024), z("D_LED2", 0, 20), z("LED_C1", 1, 1)];
-        let mut s = RgbState::parse("{\"zone_leds\":\"D_LED1=24, junk,D_LED2=x\"}");
-        assert_eq!(s.sizes_for(&zones), vec![("D_LED1".to_string(), 24), ("D_LED2".to_string(), 20)]); // default 30 clamped to 20; fixed zone skipped
-        s.set_leds("D_LED2", 8);
-        s.set_leds("D_LED1", 0);
-        assert_eq!(RgbState::parse(&s.to_text()).sizes_for(&zones), vec![("D_LED1".to_string(), 0), ("D_LED2".to_string(), 8)]);
+    fn lights_roundtrip_and_tolerance() {
+        let own = Light { kind: Kind::Rainbow, color: [1, 2, 255], speed: 70, brightness: 30 };
+        let mut s = RgbState::default();
+        let d = s.device_mut("B760 GAMING X DDR4");
+        d.light.kind = Kind::Off;
+        *d.zone_mut("D_LED1") = ZoneCfg { name: "D_LED1".into(), leds: Some(24), place: Some(Place::Front), own: Some(own) };
+        d.zone_mut("LED_C1").place = Some(Place::Top);
+        s.device_mut("RAM #2");
+        assert_eq!(RgbState::parse(&s.to_text()), s);
+        let d = s.device("B760 GAMING X DDR4").unwrap();
+        assert_eq!((d.light_of("D_LED1"), d.light_of("LED_C1").kind), (own, Kind::Off));
+        let t = RgbState::parse("zone=lost|1\njunk\ndevice=A|breathing|FF0000|900\nzone=Z|x|moon|nope\ndevice=\n");
+        assert_eq!((t.devices.len(), t.devices[0].light.speed, t.devices[0].light.color), (1, 100, [255, 0, 0]));
+        assert_eq!(t.devices[0].zones, vec![ZoneCfg { name: "Z".into(), ..ZoneCfg::default() }]);
+        assert_eq!(t.devices[0].light.effect(), Effect::Breathing { color: Rgb(255, 0, 0), speed: 100 });
     }
 
     #[test]
-    fn rgb_state_roundtrip_and_tolerance() {
-        let s = RgbState { device_index: 2, device_name: "B760 \"X\" \\ DDR4".into(), kind: Kind::Rainbow, color: [1, 2, 255], speed: 70, brightness: 30, zone_leds: vec![("D_LED1".into(), 24), ("D_LED2".into(), 0)] };
-        assert_eq!(RgbState::parse(&s.to_text()), s);
-        assert_eq!(RgbState::parse("not json at all"), RgbState::default());
-        let b = RgbState::parse("{\"effect\":\"Breathing\",\"speed\":900,\"color\":\"#ff0000\"}");
-        assert_eq!((b.kind, b.speed, b.color), (Kind::Breathing, 100, [255, 0, 0]));
-        assert_eq!(b.effect(), Effect::Breathing { color: Rgb(255, 0, 0), speed: 100 });
-        let devs = [Device { index: 5, name: "A".into(), kind: "Other".into(), native_modes: vec![] }, Device { index: 7, name: "B".into(), kind: "Motherboard".into(), native_modes: vec![] }];
-        let by_name = RgbState { device_name: "B".into(), device_index: 5, ..RgbState::default() };
-        assert_eq!(by_name.resolve(&devs), Some(7));
-        assert_eq!(RgbState { device_index: 5, ..RgbState::default() }.resolve(&devs), Some(5));
-        assert_eq!(RgbState { device_index: 9, ..RgbState::default() }.resolve(&devs), None);
+    fn version_1_file_is_taken_over() {
+        let p = tmp("v1").with_file_name("lights.txt");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        assert_eq!(load_rgb(&p), None);
+        std::fs::write(p.with_file_name("rgb.json"), "{\"device_index\":0,\"device_name\":\"B760\",\"effect\":\"breathing\",\"color\":\"0102FF\",\"speed\":70,\"brightness\":30,\"zone_leds\":\"D_LED1=24,junk,D_LED2=0\"}\n").unwrap();
+        let s = load_rgb(&p).unwrap();
+        let d = s.device("B760").unwrap();
+        assert_eq!(d.light, Light { kind: Kind::Breathing, color: [1, 2, 255], speed: 70, brightness: 30 });
+        assert_eq!((d.leds_of("D_LED1"), d.leds_of("D_LED2"), d.leds_of("D_LED3")), (24, 0, DEFAULT_LEDS));
+        save_rgb(&p, &s).unwrap();
+        assert_eq!(load_rgb(&p), Some(s));
+    }
+
+    #[test]
+    fn counts_and_keys() {
+        let z = |n: &str, min, max| ZoneInfo { index: 0, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
+        let d = RgbState::parse("device=A|static\nzone=D_LED1|24").devices.remove(0);
+        // default 30 clamped to 20, fixed zone skipped
+        assert_eq!(d.sizes_for(&[z("D_LED1", 0, 1024), z("D_LED2", 0, 20), z("LED_C1", 1, 1)]), vec![("D_LED1".to_string(), 24), ("D_LED2".to_string(), 20)]);
+        let dev = |i, n: &str| Device { index: i, name: n.into(), kind: "Other".into(), native_modes: vec![], zone_modes: false };
+        assert_eq!(device_keys(&[dev(0, "RAM"), dev(1, "A|B"), dev(2, "RAM")]), ["RAM", "A B", "RAM #2"]);
+    }
+
+    #[test]
+    fn prefs_default_to_english() {
+        let p = tmp("prefs");
+        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true });
+        let g = Prefs { german: true, updates: false };
+        g.save(&p).unwrap();
+        assert_eq!(Prefs::load(&p), g);
     }
 
     #[test]

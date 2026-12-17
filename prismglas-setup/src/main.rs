@@ -1,6 +1,6 @@
 //! Prismglas-Setup.exe: one file that installs, updates and (`/uninstall`) removes everything for the current user.
 //! No admin rights. The fan service is set up later from the app, OpenRGB is downloaded by the app on first use.
-//! `/quiet` skips the questions (for tests).
+//! `/quiet` skips the questions; with `/open` (update from the app) the window opens again and errors are shown.
 #![windows_subsystem = "windows"]
 
 use std::os::windows::process::CommandExt;
@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::ProcessStatus::K32EnumProcesses;
@@ -69,9 +68,9 @@ fn dirs() -> Res<Dirs> {
     })
 }
 
+/// English unless the app is set to German.
 fn de() -> bool {
-    // SAFETY: plain query.
-    unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x07 }
+    dirs().is_ok_and(|d| std::fs::read_to_string(d.data[3].join("app.txt")).is_ok_and(|t| t.lines().any(|l| l.trim() == "lang=de")))
 }
 
 fn tr(d: &'static str, e: &'static str) -> &'static str {
@@ -81,16 +80,16 @@ fn tr(d: &'static str, e: &'static str) -> &'static str {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x.eq_ignore_ascii_case(a));
-    let quiet = has("/quiet");
+    let (quiet, open) = (has("/quiet"), has("/open"));
     // SAFETY: process-wide setting before the first window; sharp text on scaled displays.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: first COM use of this thread, stays initialised until the process ends.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let r = dirs().and_then(|d| if has("/uninstall") { uninstall(&d, quiet, has("/from-temp")) } else { install(&d, quiet) });
+    let r = dirs().and_then(|d| if has("/uninstall") { uninstall(&d, quiet, has("/from-temp")) } else { install(&d, quiet, open) });
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if !quiet {
+            if !quiet || open {
                 say(&format!("{}\n\n{e}", tr("Das hat nicht geklappt:", "That did not work:")), MB_OK | MB_ICONERROR);
             }
             ExitCode::FAILURE
@@ -103,7 +102,7 @@ fn say(text: &str, style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_ST
     unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Prismglas"), style | MB_SETFOREGROUND) == IDOK }
 }
 
-fn install(d: &Dirs, quiet: bool) -> Res<()> {
+fn install(d: &Dirs, quiet: bool, open: bool) -> Res<()> {
     let update = d.bin.join("prismglas.exe").is_file();
     let ask = if update {
         tr(
@@ -139,7 +138,7 @@ fn install(d: &Dirs, quiet: bool) -> Res<()> {
         restart_shell();
     }
     start(d)?;
-    if !quiet {
+    if !quiet || open {
         let _ = Command::new(d.bin.join("prismglas.exe")).spawn();
     }
     Ok(())

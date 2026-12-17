@@ -1,13 +1,15 @@
 //! Worker thread for all `prismglas_rgb` calls (they block): the UI only sends commands and polls results.
 
-use crate::config::RgbState;
-use prismglas_rgb::{Device, RgbError, RgbManager, ZoneInfo};
+use crate::config::DeviceCfg;
+use prismglas_rgb::{Device, RgbError, RgbManager, ZoneEffect, ZoneInfo};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 
 pub enum Cmd {
-    Apply { device: u32, state: RgbState },
+    Apply { device: u32, cfg: DeviceCfg },
+    /// Only this connector blinks, until the next `Apply` of the device.
+    Identify { device: u32, zone: u32 },
     Quit,
 }
 
@@ -28,10 +30,11 @@ pub struct Worker {
     handle: Option<JoinHandle<()>>,
 }
 
-/// Saved state onto a device: LED counts of the addressable connectors first, then the effect.
-pub fn apply_state(mgr: &RgbManager, device: u32, state: &RgbState) -> Result<(), RgbError> {
-    let sizes = state.sizes_for(&mgr.zones(device)?);
-    mgr.apply_sized(device, state.effect(), state.brightness, &sizes)
+/// Saved state onto a device: LED counts of the addressable connectors first, then the looks.
+pub fn apply_state(mgr: &RgbManager, device: u32, cfg: &DeviceCfg) -> Result<(), RgbError> {
+    let zones = mgr.zones(device)?;
+    let own: Vec<ZoneEffect> = zones.iter().filter_map(|z| cfg.zone(&z.name)?.own.map(|l| ZoneEffect { zone: z.name.clone(), effect: l.effect(), brightness: l.brightness })).collect();
+    mgr.apply_zones(device, cfg.light.effect(), cfg.light.brightness, &cfg.sizes_for(&zones), &own)
 }
 
 pub fn sort_devices(mut d: Vec<Device>) -> Vec<Device> {
@@ -58,28 +61,33 @@ impl Worker {
                 }
                 Err(e) => return send(Msg::Failed(e.to_string())),
             };
-            'outer: while let Ok(first) = cmd_rx.recv() {
-                // Slider drags queue many commands: only the newest Apply matters.
-                let mut cmd = first;
-                loop {
-                    match cmd_rx.try_recv() {
-                        Ok(next) => cmd = next,
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => break 'outer,
+            let mut queue: Vec<Cmd> = Vec::new();
+            loop {
+                if queue.is_empty() {
+                    match cmd_rx.recv() {
+                        Ok(c) => queue.push(c),
+                        Err(_) => break,
                     }
                 }
-                match cmd {
+                queue.extend(cmd_rx.try_iter());
+                let cmd = queue.remove(0);
+                // Slider drags queue many commands: only the newest one per device matters.
+                let newer = |d: u32| queue.iter().any(|c| matches!(c, Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if *device == d));
+                let r = match cmd {
                     Cmd::Quit => break,
-                    Cmd::Apply { device, state } => send(Msg::Applied(apply_state(&mgr, device, &state).err().map(|e| e.to_string()))),
-                }
+                    Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if newer(device) => continue,
+                    Cmd::Apply { device, cfg } => apply_state(&mgr, device, &cfg),
+                    Cmd::Identify { device, zone } => mgr.identify(device, zone),
+                };
+                send(Msg::Applied(r.err().map(|e| e.to_string())));
             }
             mgr.stop();
         });
         Worker { tx, rx, handle: handle.ok() }
     }
 
-    pub fn apply(&self, device: u32, state: RgbState) {
-        let _ = self.tx.send(Cmd::Apply { device, state });
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
     }
 }
 

@@ -219,7 +219,9 @@ fn run(opts: &Opts) -> Result<(), String> {
 /// saved; fire-and-forget so it never delays the injection.
 fn apply_rgb() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
-    if !PathBuf::from(appdata).join("prismglas").join("rgb.json").is_file() {
+    let dir = PathBuf::from(appdata).join("prismglas");
+    // rgb.json: written by version 0.1, still understood.
+    if !["lights.txt", "rgb.json"].iter().any(|f| dir.join(f).is_file()) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };

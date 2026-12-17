@@ -10,7 +10,7 @@ use windows::Win32::Security::Cryptography::{BCryptCloseAlgorithmProvider, BCryp
 
 const URL: &str = "https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip";
 const SHA256: &str = "63291726c6fc84eb479ef2ee752e97e1187f6ce9c49fd27eee40ded588a8172a";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -55,11 +55,11 @@ pub fn start(dest: PathBuf, st: &SetupState, repaint: impl Fn() + Send + 'static
     }
 }
 
-fn system_tool(name: &str) -> PathBuf {
+pub fn system_tool(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(name)
 }
 
-fn run(tool: &str, args: &[&std::ffi::OsStr]) -> bool {
+pub fn run(tool: &str, args: &[&std::ffi::OsStr]) -> bool {
     Command::new(system_tool(tool)).args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
 }
 

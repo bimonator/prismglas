@@ -114,7 +114,7 @@ fn read_line(h: HANDLE, ev: HANDLE) -> Result<String, Option<&'static str>> {
 
 fn answer(sh: &Sh) -> String {
     let g = crate::svc::lock(sh);
-    proto::encode_answer(&Answer { version: env!("CARGO_PKG_VERSION").into(), hw: g.hw, temp: g.status.temp, error: g.error.clone(), fans: g.status.fans.clone(), state: g.state.clone() })
+    proto::encode_answer(&Answer { version: prismglas_fan::VERSION.into(), hw: g.hw, temp: g.status.temp, error: g.error.clone(), fans: g.status.fans.clone(), state: g.state.clone() })
 }
 
 /// `get` / `set`: the answer line. `set` saves first (atomic); the loop picks the new state up at its next tick.
