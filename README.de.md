@@ -1,0 +1,62 @@
+# Prismglas
+
+**Eine kleine App für Windows 11 statt vieler Hersteller-Programme.** Glas-Look, RGB-Licht, Lüfter, Treiber und der Zustand deines PCs in einem Fenster.
+
+**[Für Windows 11 herunterladen](https://github.com/bimonator/prismglas/releases/latest)** · [English](README.md)
+
+![Prismglas, Reiter Glas](docs/img/glas.png)
+
+## Warum
+
+Jedes Teil im PC bringt sein eigenes Programm mit: eins fürs Mainboard, eins für die Grafikkarte, eins fürs Licht, eins für die Taskleiste. Sie sind groß, laufen alle im Hintergrund, und man muss wissen, wo man klickt.
+
+Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im Hintergrund braucht es etwa 13 MB Speicher und unter 0,2 % eines CPU-Kerns.
+
+## Was drin ist
+
+- **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und Datei-Explorer
+- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann
+- **Lüfter**: leise, normal, volle Leistung oder eigene Kurve
+- **Treiber**: NVIDIA und Windows Update mit einem Klick
+- **Überblick**: Temperaturen, SSD-Zustand, Akku von Maus und Headset, deine Hardware
+
+![Prismglas, Reiter Beleuchtung](docs/img/lighting.png)
+
+## Installieren
+
+1. `Prismglas-Setup.exe` aus dem [neuesten Release](https://github.com/bimonator/prismglas/releases/latest) laden und starten.
+2. Meldet Windows „Der Computer wurde durch Windows geschützt" (die Datei ist nicht signiert): **Weitere Informationen**, dann **Trotzdem ausführen**.
+3. **Prismglas** im Startmenü öffnen. Updates zeigt die App selbst an.
+
+Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original** im Reiter Glas.
+
+<details>
+<summary><b>Grenzen</b></summary>
+
+- Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E) und den kostenlosen Treiber [PawnIO](https://pawnio.eu).
+- Nicht jede Maus, Tastatur oder Headset lässt andere Programme ans Licht.
+- Explorer-Glas gibt es im dunklen Modus. Die Systemsteuerung bekommt es nur oben.
+- SSD-Zustand gibt es für NVMe-Laufwerke.
+- Ein Windows-Update kann die Oberfläche ändern, dann braucht Prismglas ein Update.
+
+</details>
+
+<details>
+<summary><b>Wie es funktioniert</b></summary>
+
+Ein kleiner Starter hängt eine DLL in die Windows-Oberfläche und tauscht die Hintergründe gegen Glas. Das Licht läuft über [OpenRGB](https://openrgb.org), unsichtbar gestartet, während du etwas einstellst. Ein kleiner Windows-Dienst regelt die Lüfter nach der CPU-Temperatur; ab 90 °C laufen sie mit 100 %, und wenn etwas ausfällt, übernimmt das BIOS. Mehr in [NOTES.md](NOTES.md).
+
+</details>
+
+<details>
+<summary><b>Selbst bauen</b></summary>
+
+Rust mit Toolchain `x86_64-pc-windows-gnu` (MinGW). Einmal `scripts\get-pawnio-modules.ps1`, dann `scripts\build-setup.ps1`. Der Akku-Fork wird neben dem Repository erwartet (`-Battery <Ordner>`).
+
+</details>
+
+## Danke an
+
+[OpenRGB](https://openrgb.org) (GPL-2.0, eigenes Programm, wird auf Wunsch geladen) · Akkuanzeige: Fork von [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0, Quellcode und Lizenz liegen im Setup) mit [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0) · [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1) · Glas-Idee von TranslucentTB, kein Code übernommen · [egui](https://github.com/emilk/egui) · Gestaltungsregeln nach [unslop](https://heydamir.design/unslop) von Damir Sokolovsky (CC BY 4.0).
+
+Privates Projekt, für den eigenen PC.
