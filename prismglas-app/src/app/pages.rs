@@ -5,6 +5,7 @@ use crate::config::Prefs;
 use crate::sysinfo::Battery;
 use crate::update;
 use prismglas_sys::{disks::Disk, drivers};
+use crate::sysinfo::Pc;
 
 /// A drive in words: what matters first, and what to do about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +86,41 @@ impl App {
         }
         self.temperature_card(ui);
         let Some(s) = self.sys.clone() else { return };
+        ui.add_space(4.0);
+        self.pc_card(ui, &s.pc);
         for d in &s.disks {
             ui.add_space(4.0);
             self.disk_card(ui, d);
         }
         ui.add_space(4.0);
         self.battery_card(ui, &s.batteries);
+    }
+
+    fn pc_card(&self, ui: &mut Ui, pc: &Pc) {
+        let l = self.lang;
+        let gib = |b: u64| (b as f64 / f64::from(1u32 << 30)).round();
+        let up = match pc.uptime_min {
+            m @ 0..60 => format!("{m} min"),
+            m @ 60..1440 => format!("{} h {} min", m / 60, m % 60),
+            m => format!("{} {} {} h", m / 1440, tr(l, "T", "d"), m % 1440 / 60),
+        };
+        card(ui, |ui| {
+            ui.heading(tr(l, "Dein PC", "Your PC"));
+            let mut line = |name: &str, value: String| {
+                ui.horizontal(|ui| {
+                    ui.label(dim(name));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(value));
+                });
+            };
+            line(tr(l, "Prozessor", "Processor"), pc.cpu.clone());
+            if let Some(g) = &pc.gpu {
+                line(tr(l, "Grafikkarte", "Graphics card"), g.name.clone());
+                line(tr(l, "Grafikkarte jetzt", "Graphics card now"), format!("{} °C, {} % {}, {:.1} / {:.0} GB", g.temp, g.load, tr(l, "Last", "load"), f64::from(g.used) / 1024.0, f64::from(g.total) / 1024.0));
+            }
+            line(tr(l, "Arbeitsspeicher", "Memory"), format!("{} / {} GB {}", gib(pc.ram_used), gib(pc.ram_total), tr(l, "belegt", "in use")));
+            line("Mainboard", pc.board.clone());
+            line(tr(l, "Läuft seit", "Running for"), up);
+        });
     }
 
     /// Another program for the same fans and lights is running.

@@ -200,7 +200,7 @@ impl App {
         });
         ui.add_space(4.0);
         let (area, g) = (self.area, &mut self.glass);
-        card(ui, |ui| {
+        ui::enter(ui, "area", area as u64, |ui| card(ui, |ui| {
             ui.heading(area.name(l));
             let cur = area.current(g);
             ui.horizontal(|ui| {
@@ -239,7 +239,7 @@ impl App {
             if area == Area::Taskbar && g.taskbar.mode != Mode::Default {
                 ui.horizontal(|ui| ui::toggle_end(ui, tr(l, "Trennlinie oben", "Line on top"), &mut g.line));
             }
-        });
+        }));
         if self.glass != old {
             self.glass_d.poke();
         }

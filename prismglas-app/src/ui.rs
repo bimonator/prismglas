@@ -146,6 +146,34 @@ fn anim(ui: &Ui, id: egui::Id, v: bool, secs: f32) -> f32 {
     ui.ctx().animate_bool_with_time_and_easing(id, v, secs, egui::emath::easing::cubic_out)
 }
 
+/// What was clicked gives way while held and eases back: `by` px at full press.
+fn pressed(ui: &Ui, resp: &Response, rect: Rect, by: f32) -> Rect {
+    rect.shrink(by * anim(ui, resp.id.with("press"), resp.is_pointer_button_down_on(), FAST))
+}
+
+/// Content pops in (rises 12 px, fades) whenever `key` differs from the frame before. Not when it first appears.
+pub fn enter<R>(ui: &mut Ui, id: &str, key: u64, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (id, now) = (ui.scope_id().with(id), ui.input(|i| i.time));
+    let since = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or(id, (key, f64::NEG_INFINITY));
+        if s.0 != key {
+            *s = (key, now);
+        }
+        s.1
+    });
+    let t = ((now - since) as f32 / 0.22).clamp(0.0, 1.0);
+    let e = egui::emath::easing::cubic_out(t);
+    if t < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ui.scope(|ui| {
+        ui.multiply_opacity(e);
+        ui.add_space((1.0 - e) * 12.0);
+        add(ui)
+    })
+    .inner
+}
+
 /// Keyboard focus: 2 px ring, 2 px outside the control.
 fn focus_ring(p: &Painter, r: &Response, rect: Rect, rad: f32) {
     if r.has_focus() {
@@ -300,7 +328,7 @@ pub fn seg_width<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>, big: bool) 
     seg_dims(ui, labels, big).1.iter().sum::<f32>() + 8.0
 }
 
-/// Pill with a sliding selection; every segment is its own focusable control. `big` = tab bar (40 high).
+/// Pill with a sliding selection; every segment is its own focusable control. Click, or hold and slide. `big` = tab bar (40 high).
 /// True if the selection changed.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &str)], big: bool) -> bool {
     let (h, ws) = seg_dims(ui, items.iter().map(|i| i.1), big);
@@ -312,7 +340,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     }
     let (ih, mut changed) = (h - 8.0, false);
     let segs: Vec<Rect> = (0..ws.len()).map(|i| Rect::from_min_size(pos2(starts[i], rect.top() + 4.0), vec2(ws[i], ih))).collect();
-    let resps: Vec<Response> = segs.iter().enumerate().map(|(i, r)| ui.interact(*r, base.id.with(i), Sense::click())).collect();
+    let resps: Vec<Response> = segs.iter().enumerate().map(|(i, r)| ui.interact(*r, base.id.with(i), Sense::click_and_drag())).collect();
     for (i, r) in resps.iter().enumerate() {
         hand(ui, r);
         if r.clicked() && items[i].0 != *cur {
@@ -320,11 +348,23 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
             changed = true;
         }
     }
+    // Held down: the selection follows the pointer, also outside the segment the drag began on.
+    let drag = resps.iter().find(|r| r.dragged()).and_then(|r| r.interact_pointer_pos());
+    if let Some(p) = drag {
+        let i = starts.iter().rposition(|&s| p.x >= s).unwrap_or(0);
+        if items[i].0 != *cur {
+            *cur = items[i].0;
+            changed = true;
+        }
+    }
     // Eased weights per segment (they sum to 1): the thumb slides, the labels cross-fade.
     let ks: Vec<f32> = items.iter().enumerate().map(|(i, it)| anim(ui, base.id.with(("k", i)), it.0 == *cur, ANIM)).collect();
-    let ksum: f32 = ks.iter().sum::<f32>().max(0.001);
-    let tx = ks.iter().zip(&starts).map(|(k, s)| k * s).sum::<f32>() / ksum;
-    let tw = ks.iter().zip(&ws).map(|(k, s)| k * s).sum::<f32>() / ksum;
+    // The thumb slides to the selection, or sticks to the pointer while held. Offsets from the left edge: a resize moves it at once.
+    let sel = items.iter().position(|it| it.0 == *cur).unwrap_or(0);
+    let tw = ui.ctx().animate_value_with_time(base.id.with("w"), ws[sel], ANIM);
+    let left = rect.left() + 4.0;
+    let to = drag.map_or(starts[sel] - left, |p| (p.x - tw / 2.0 - left).clamp(0.0, (rect.width() - 8.0 - tw).max(0.0)));
+    let tx = left + ui.ctx().animate_value_with_time(base.id.with("x"), to, if drag.is_some() { 0.0 } else { ANIM });
     let thumb = Rect::from_min_size(pos2(tx, rect.top() + 4.0), vec2(tw, ih));
     let enabled = ui.is_enabled();
     let p = ui.painter();
@@ -347,7 +387,7 @@ pub fn pill_button(ui: &mut Ui, text: &str, primary: bool, min_w: f32) -> Respon
     let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(min_w), 32.0), Sense::click());
     hand(ui, &resp);
     let hov = anim(ui, resp.id, resp.hovered(), FAST);
-    let r = if resp.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
+    let r = pressed(ui, &resp, rect, 2.0);
     let fill = if primary { ACCENT.lerp_to_gamma(Color32::BLACK, hov * 0.12) } else { w(20 + (hov * 14.0) as u8) };
     let p = ui.painter();
     p.rect_filled(r, 10, fill);
@@ -382,7 +422,7 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     hand(ui, &resp);
     let t = anim(ui, resp.id.with("s"), sel, ANIM);
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
-    let r = if resp.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
+    let r = pressed(ui, &resp, rect, 3.0);
     let p = ui.painter();
     p.rect_filled(r, rad, w(12 + (hv * 8.0) as u8 + (t * 4.0) as u8));
     p.rect_stroke(r, rad, Stroke::new(1.0, w(23)), StrokeKind::Inside);
@@ -575,4 +615,42 @@ pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>, see
         }
     }
     *c != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pops_in_on_change_only() {
+        let ctx = egui::Context::default();
+        let run = |key| {
+            let mut o = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| o = enter(ui, "t", key, |ui| ui.opacity())).textures_delta.clear();
+            o
+        };
+        assert_eq!((run(1), run(1)), (1.0, 1.0));
+        assert!(run(2) < 1.0);
+    }
+
+    /// Press on the first segment, hold, move onto the last one: the selection goes along.
+    #[test]
+    fn hold_and_slide() {
+        let ctx = egui::Context::default();
+        let mut cur = 0;
+        let mut run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| _ = segmented(ui, &mut cur, &[(0, "Overview"), (1, "Glass"), (2, "Fans")], true)).textures_delta.clear();
+            cur
+        };
+        let at = |x| egui::Event::PointerMoved(pos2(x, 28.0));
+        let down = egui::Event::PointerButton { pos: pos2(20.0, 28.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        run(vec![]);
+        run(vec![at(20.0)]);
+        run(vec![down]);
+        run(vec![at(130.0)]);
+        assert_eq!(run(vec![]), 1);
+        run(vec![at(390.0)]);
+        assert_eq!(run(vec![]), 2);
+    }
 }

@@ -76,6 +76,8 @@ fn release(json: &str) -> Option<Release> {
     (safe && host.ends_with(".download.nvidia.com")).then(|| Release { version, url, size: json_get(json, "DownloadURLFileSize").unwrap_or_default() })
 }
 
+const PARTS: [&str; 5] = ["-s", "-noreboot", "Display.Driver", "HDAudio.Driver", "Display.PhysX"];
+
 pub fn file(dir: &Path) -> PathBuf {
     dir.join("nvidia-driver.exe")
 }
@@ -87,8 +89,9 @@ pub fn install_elevated(download: &Path) -> Result<bool, ()> {
     std::fs::create_dir_all(&dir).map_err(|_| ())?;
     let f = dir.join("nvidia-driver.exe");
     let ok = std::fs::copy(download, &f).is_ok() && signed_by_nvidia(&f);
-    // Silent, and it never restarts the PC on its own. NVIDIA's codes: 0 = done, 1 = done, restart needed.
-    let code = if ok { Command::new(&f).args(["-s", "-noreboot"]).status().ok().and_then(|s| s.code()) } else { None };
+    // Silent, and it never restarts the PC on its own. Only the driver, HDMI sound and PhysX: without names NVIDIA's installer
+    // adds its own app too. NVIDIA's codes: 0 = done, 1 = done, restart needed.
+    let code = if ok { Command::new(&f).args(PARTS).status().ok().and_then(|s| s.code()) } else { None };
     let _ = std::fs::remove_file(&f);
     match code {
         Some(0) => Ok(false),

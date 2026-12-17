@@ -104,7 +104,6 @@ impl Debounce {
 }
 
 pub struct App {
-    logo: egui::TextureHandle,
     tab: Tab,
     lang: Lang,
     paths: Paths,
@@ -288,7 +287,6 @@ impl App {
         let acrylic = ui::enable_backdrop(cc);
         let prefs = config::Prefs::load(&paths.prefs);
         let app = App {
-            logo: cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([64, 64], ICON), egui::TextureOptions::LINEAR),
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
             updates: prefs.updates,
@@ -463,9 +461,7 @@ impl App {
         ];
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
         ui.allocate_rect(row, Sense::hover());
-        let mark = Rect::from_center_size(row.left_center() + vec2(14.0, 0.0), vec2(28.0, 28.0));
-        ui.painter().image(self.logo.id(), mark, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        ui.painter().text(row.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
+        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
         let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw, row.top()), vec2(tw, 40.0))), |ui| {
             ui::segmented(ui, &mut self.tab, &tabs, true);
@@ -696,13 +692,15 @@ impl eframe::App for App {
             }
             let tab = self.tab;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.push_id(tab as u8, |ui| match tab {
-                    Tab::Overview => self.tab_overview(ui),
-                    Tab::Glas => self.tab_glas(ui),
-                    Tab::Licht => self.tab_licht(ui),
-                    Tab::Fans => self.tab_fans(ui),
-                    Tab::Drivers => self.tab_drivers(ui),
-                    Tab::Settings => self.tab_settings(ui),
+                ui::enter(ui, "tab", tab as u64, |ui| {
+                    ui.push_id(tab as u8, |ui| match tab {
+                        Tab::Overview => self.tab_overview(ui),
+                        Tab::Glas => self.tab_glas(ui),
+                        Tab::Licht => self.tab_licht(ui),
+                        Tab::Fans => self.tab_fans(ui),
+                        Tab::Drivers => self.tab_drivers(ui),
+                        Tab::Settings => self.tab_settings(ui),
+                    });
                 });
             });
         });

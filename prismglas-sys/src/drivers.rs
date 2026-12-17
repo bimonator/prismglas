@@ -4,6 +4,7 @@ use windows::core::{Interface, BSTR, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::UpdateAgent::*;
 
@@ -71,6 +72,17 @@ fn reg_str(root: HKEY, path: &str, name: &str) -> Option<String> {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..len]).trim().to_string())
     }
+}
+
+/// Processor name as the BIOS reports it, installed and free memory in bytes, minutes since the last start.
+pub fn machine() -> (String, u64, u64, u64) {
+    let cpu = reg_str(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default();
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `m` carries its size as the API requires.
+    let _ = unsafe { GlobalMemoryStatusEx(&mut m) };
+    // SAFETY: no arguments.
+    let up = unsafe { GetTickCount64() } / 60_000;
+    (cpu.trim().into(), m.ullTotalPhys, m.ullAvailPhys, up)
 }
 
 pub fn board() -> Board {

@@ -212,7 +212,7 @@ Drivers only through the Windows Update Agent; installing starts `prismglas.exe 
 what Windows Update offers for this PC. The Gigabyte site answers automated requests with 403, so there is only a link. No BIOS updates on purpose.
 NVIDIA (`prismglas-app/src/gpu.rs`): the driver search behind nvidia.com (undocumented, may change; then the card says "does not answer"). The installer must
 come from `*.download.nvidia.com`; the elevated side copies it to `%ProgramFiles%\Prismglas`, checks the signature of that copy and runs it with
-`-s -noreboot` (0 = done, 1 = restart needed). Windows' 32.0.16.1088 = NVIDIA's 610.88. `driverjob.rs` joins both: one search, one administrator prompt.
+`-s -noreboot Display.Driver HDAudio.Driver Display.PhysX` (only these parts, else NVIDIA adds its app; 0 = done, 1 = restart needed). Windows' 32.0.16.1088 = NVIDIA's 610.88. `driverjob.rs` joins both: one search, one administrator prompt.
 
 ## Logo
 `assets/logo.svg` is the source. `assets/prismglas.ico` goes into every exe through `assets/icon.rs` (build scripts, `windres`); up to 32 px it holds a

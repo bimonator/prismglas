@@ -15,6 +15,7 @@ fn main() {
     let dir = std::env::var_os("OPENRGB_DIR").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../third_party/openrgb-dl/x/OpenRGB Windows 64-bit")
     });
+    let dev: u32 = std::env::var("RGB_DEV").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let mgr = RgbManager::start(&dir).unwrap_or_else(|e| {
         eprintln!("start failed: {e}");
         std::process::exit(1)
@@ -94,7 +95,7 @@ fn main() {
                 }
             }
         }
-        Some("static") => run(0, Effect::Static(rgb(1))),
+        Some("static") => run(dev, Effect::Static(rgb(1))),
         Some("breathing") => run(0, Effect::Breathing { color: rgb(1), speed: 50 }),
         Some("rainbow") => run(0, Effect::Rainbow { speed: 50 }),
         Some("off") => run(0, Effect::Off),
