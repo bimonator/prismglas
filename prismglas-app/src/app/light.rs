@@ -55,9 +55,9 @@ fn case_picture(ui: &mut Ui, l: Lang, lit: &[(Place, Light)], sel: Option<Place>
         }
         let (stroke, wide) = if sel == Some(pl) || resp.has_focus() { (ui::ACCENT, 2.0) } else { (ui::w(if placing { 110 } else { 40 }), 1.0) };
         p.rect_stroke(r, 8, Stroke::new(wide, stroke), StrokeKind::Inside);
-        let g = p.layout(place_label(l, pl).into(), FontId::proportional(12.0), if light.is_some() { ui::TEXT } else { ui::TEXT2 }, r.width() - 4.0);
+        let g = p.layout(place_label(l, pl).into(), FontId::proportional(12.0), if light.is_some() { ui::text() } else { ui::text2() }, r.width() - 4.0);
         let dy = if light.is_some() { 5.0 } else { 0.0 };
-        p.galley(r.center() - g.size() / 2.0 - vec2(0.0, dy), g, ui::TEXT);
+        p.galley(r.center() - g.size() / 2.0 - vec2(0.0, dy), g, ui::text());
         if resp.clicked() {
             hit = Some(pl);
         }
@@ -102,7 +102,7 @@ impl App {
             }
             ui.label(if missing { tr(l, "Für die Beleuchtung fehlt noch eine Komponente", "Lighting needs one more component") } else { tr(l, "Beleuchtung nicht verfügbar", "Lighting unavailable") });
             if let lightsetup::Setup::Failed(f) = setup {
-                ui.colored_label(ui::ERR, match f {
+                ui.colored_label(ui::err(), match f {
                     lightsetup::Fail::Download => tr(l, "Der Download hat nicht geklappt, ist das Internet an?", "The download failed, is the internet connected?"),
                     lightsetup::Fail::Hash => tr(l, "Die Datei ist nicht die erwartete, es wurde nichts installiert", "The file is not the expected one, nothing was installed"),
                     lightsetup::Fail::Unpack => tr(l, "Das Entpacken hat nicht geklappt", "Unpacking failed"),
@@ -161,6 +161,9 @@ impl App {
                 }
             }
         }
+        ui.add_space(4.0);
+        // The boards hold the last color on standby power, and Windows starts no program while it shuts down.
+        ui.label(dim(tr(self.lang, "Licht nach dem Herunterfahren noch an? Im BIOS „LEDs in Sleep, Hibernation, and Soft Off States“ ausschalten (Gigabyte).", "Lights still on after shutdown? Turn off \"LEDs in Sleep, Hibernation, and Soft Off States\" in the BIOS (Gigabyte).")));
         if cfg != before {
             *self.rgb.device_mut(&key) = cfg;
             self.rgb_dirty.insert(self.sel_dev);
@@ -186,8 +189,8 @@ impl App {
             for d in &self.devices {
                 let sel = d.index == self.sel_dev;
                 let r = ui::tile(ui, vec2(ui.available_width(), 40.0), 8.0, sel, |p, r| {
-                    p.text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, &d.name, FontId::proportional(14.0), ui::TEXT);
-                    p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, kind_label(l, &d.kind), FontId::proportional(14.0), ui::TEXT2);
+                    p.text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, &d.name, FontId::proportional(14.0), ui::text());
+                    p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, kind_label(l, &d.kind), FontId::proportional(14.0), ui::text2());
                 });
                 if r.clicked() && !sel {
                     pick = Some(d.index);
@@ -244,10 +247,10 @@ impl App {
                     let mut row = |ui: &mut Ui, name: Option<&str>, title: &str, light: Option<Light>| {
                         let sel = self.sel_zone.as_deref() == name;
                         let r = ui::tile(ui, vec2(ui.available_width(), 32.0), 8.0, sel, |p, r| {
-                            p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), ui::TEXT);
+                            p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), ui::text());
                             if let (Some(n), Some(x)) = (name, light) {
                                 p.add(light_shape(Rect::from_center_size(r.right_center() - vec2(24.0, 0.0), vec2(24.0, 8.0)), x.kind, x.color));
-                                p.text(r.right_center() - vec2(48.0, 0.0), Align2::RIGHT_CENTER, n, FontId::proportional(12.0), ui::TEXT3);
+                                p.text(r.right_center() - vec2(48.0, 0.0), Align2::RIGHT_CENTER, n, FontId::proportional(12.0), ui::text3());
                             }
                         });
                         if r.clicked() && !sel {
@@ -356,7 +359,7 @@ impl App {
                 });
             });
             if let Some(e) = &self.rgb_err {
-                ui.colored_label(ui::ERR, e);
+                ui.colored_label(ui::err(), e);
             }
         });
         *s != before
@@ -381,7 +384,7 @@ fn effect_tile(ui: &mut Ui, size: egui::Vec2, k: Kind, color: [u8; 3], label: &s
         let pv = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.max.x - 8.0, r.min.y + 48.0));
         p.add(light_shape(pv, k, color));
         p.rect_stroke(pv, 4, Stroke::new(1.0, ui::w(40)), StrokeKind::Inside);
-        let col = if sel { ui::TEXT } else { ui::TEXT2 };
+        let col = if sel { ui::text() } else { ui::text2() };
         p.text(pos2(r.center().x, r.bottom() - 20.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), col);
     })
 }

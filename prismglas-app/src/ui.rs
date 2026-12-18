@@ -7,8 +7,8 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Mesh, Painter,
     Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui,
 };
-use crate::fans::{curve_percent, drag_point, Curve, MIN_PCT, T_MAX, T_MIN};
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use crate::fans::{curve_percent, drag_point, step_percent, Curve, MIN_PCT, T_MAX, T_MIN};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_NCACTIVATE, WNDPROC};
@@ -17,28 +17,105 @@ use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, S
 pub const ACCENT: Color32 = Color32::from_rgb(0, 114, 230);
 /// Status dot only (connected / active), never a control color.
 pub const OK: Color32 = Color32::from_rgb(48, 209, 88);
-pub const ERR: Color32 = Color32::from_rgb(255, 120, 112);
-/// Text roles: white at 92 % / 62 % / 45 %.
-pub const TEXT: Color32 = Color32::from_rgba_premultiplied(235, 235, 235, 235);
-pub const TEXT2: Color32 = Color32::from_rgba_premultiplied(158, 158, 158, 158);
-pub const TEXT3: Color32 = Color32::from_rgba_premultiplied(115, 115, 115, 115);
+/// Text roles: 92 % / 62 % / 45 % of white, in the light theme of black.
+pub fn text() -> Color32 {
+    mix(Color32::from_white_alpha(235), Color32::from_black_alpha(232))
+}
+pub fn text2() -> Color32 {
+    mix(Color32::from_white_alpha(158), Color32::from_black_alpha(170))
+}
+pub fn text3() -> Color32 {
+    mix(Color32::from_white_alpha(115), Color32::from_black_alpha(138))
+}
+pub fn err() -> Color32 {
+    mix(Color32::from_rgb(255, 120, 112), Color32::from_rgb(186, 36, 28))
+}
+
+/// 0 = dark, 1 = light, in between while the two cross-fade.
+static LIGHT: AtomicU32 = AtomicU32::new(0);
+static LIGHT_FRAME: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+fn light() -> f32 {
+    f32::from_bits(LIGHT.load(Relaxed))
+}
+
+fn mix(dark: Color32, light_col: Color32) -> Color32 {
+    dark.lerp_to_gamma(light_col, light())
+}
 const ANIM: f32 = 0.18;
 const FAST: f32 = 0.12;
 pub const SEMIBOLD: &str = "semibold";
 
-/// White with `a`/255 opacity: surface steps and hairlines (card 7 %, hairline 9 %).
+/// White (light theme: black) with `a`/255 opacity: surface steps and hairlines (card 7 %, hairline 9 %).
 pub fn w(a: u8) -> Color32 {
-    Color32::from_white_alpha(a)
+    mix(Color32::from_white_alpha(a), Color32::from_black_alpha(a))
 }
 
-/// Window background tint: graphite at ~44 % over the acrylic (keeps text readable on bright wallpapers);
-/// solid when the system has no backdrop.
+/// Window background tint over the acrylic (keeps text readable on any wallpaper); solid without a backdrop.
 pub fn bg(acrylic: bool) -> Color32 {
     if acrylic {
-        Color32::from_rgba_unmultiplied(14, 15, 18, 112)
+        mix(Color32::from_rgba_unmultiplied(14, 15, 18, 112), Color32::from_rgba_unmultiplied(243, 244, 248, 160))
     } else {
-        Color32::from_rgb(20, 20, 23)
+        mix(Color32::from_rgb(20, 20, 23), Color32::from_rgb(243, 243, 245))
     }
+}
+
+/// Title bar and backdrop of the window in dark or light.
+fn dark_frame(dark: bool) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let (h, val) = (WINDOW.load(Relaxed), i32::from(dark));
+    if h != 0 {
+        // SAFETY: the eframe window lives as long as the app; the pointer is to a 4-byte i32 that outlives the call.
+        let _ = unsafe { DwmSetWindowAttribute(HWND(h as *mut _), DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const val).cast(), 4) };
+    }
+}
+
+/// Call every frame: cross-fades the whole palette toward the chosen theme.
+pub fn theme(ctx: &egui::Context, light_on: bool) {
+    let t = ctx.animate_bool_with_time_and_easing(egui::Id::unique("theme"), light_on, 0.35, egui::emath::easing::cubic_out);
+    if LIGHT_FRAME.swap(light_on, Relaxed) != light_on {
+        dark_frame(!light_on);
+        // eframe keeps the title bar in step with egui's theme.
+        ctx.set_theme(if light_on { egui::ThemePreference::Light } else { egui::ThemePreference::Dark });
+    }
+    if t != light() {
+        LIGHT.store(t.to_bits(), Relaxed);
+        set_visuals(ctx);
+    }
+}
+
+/// Both of egui's themes carry our palette, which one is picked only tells the window frame.
+fn set_visuals(ctx: &egui::Context) {
+    for t in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.set_visuals_of(t, visuals());
+    }
+}
+
+/// egui's own widgets (labels, popups, color picker) in the current palette.
+fn visuals() -> egui::Visuals {
+    let mut v = if light() > 0.5 { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = mix(Color32::from_rgba_unmultiplied(24, 25, 28, 245), Color32::from_rgba_unmultiplied(250, 250, 252, 248));
+    v.window_stroke = Stroke::new(1.0, w(30));
+    v.window_corner_radius = 16.into();
+    v.menu_corner_radius = 12.into();
+    v.extreme_bg_color = mix(Color32::from_black_alpha(70), Color32::from_white_alpha(230));
+    v.selection.bg_fill = ACCENT;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.hyperlink_color = ACCENT;
+    let wd = &mut v.widgets;
+    for (s, a) in [(&mut wd.inactive, 20), (&mut wd.hovered, 32), (&mut wd.active, 44), (&mut wd.open, 32)] {
+        s.weak_bg_fill = w(a);
+        s.bg_fill = w(a);
+        s.bg_stroke = Stroke::new(1.0, w(26));
+        s.fg_stroke = Stroke::new(1.0, text());
+        s.corner_radius = 10.into();
+    }
+    wd.noninteractive.bg_stroke = Stroke::new(1.0, w(23));
+    wd.noninteractive.fg_stroke = Stroke::new(1.0, text());
+    wd.noninteractive.corner_radius = 10.into();
+    v
 }
 
 static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
@@ -66,7 +143,8 @@ pub fn enable_backdrop(cc: &eframe::CreationContext<'_>) -> bool {
         // SAFETY: hwnd is the live eframe window; the pointer is to a 4-byte i32 that outlives the call.
         unsafe { DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), (&raw const val).cast(), 4).is_ok() }
     };
-    set(20, 1); // DWMWA_USE_IMMERSIVE_DARK_MODE
+    WINDOW.store(hwnd.0 as isize, Relaxed);
+    set(20, 1); // DWMWA_USE_IMMERSIVE_DARK_MODE, `theme` changes it
     set(33, 2); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
     let ok = set(38, 3) || set(38, 2); // DWMWA_SYSTEMBACKDROP_TYPE: 3 = acrylic (transient), 2 = Mica
     if ok {
@@ -97,29 +175,8 @@ pub fn setup(ctx: &egui::Context) {
     fd.families.insert(FontFamily::Name(SEMIBOLD.into()), semi);
     ctx.set_fonts(fd);
 
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::TRANSPARENT;
-    v.window_fill = Color32::from_rgba_unmultiplied(24, 25, 28, 245);
-    v.window_stroke = Stroke::new(1.0, w(30));
-    v.window_corner_radius = 16.into();
-    v.menu_corner_radius = 12.into();
-    v.extreme_bg_color = Color32::from_black_alpha(70);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
-    let wd = &mut v.widgets;
-    for (s, a) in [(&mut wd.inactive, 20), (&mut wd.hovered, 32), (&mut wd.active, 44), (&mut wd.open, 32)] {
-        s.weak_bg_fill = w(a);
-        s.bg_fill = w(a);
-        s.bg_stroke = Stroke::new(1.0, w(26));
-        s.fg_stroke = Stroke::new(1.0, TEXT);
-        s.corner_radius = 10.into();
-    }
-    wd.noninteractive.bg_stroke = Stroke::new(1.0, w(23));
-    wd.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    wd.noninteractive.corner_radius = 10.into();
     ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, v);
+    set_visuals(ctx);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 12.0);
         s.spacing.button_padding = vec2(12.0, 4.0);
@@ -177,7 +234,7 @@ pub fn enter<R>(ui: &mut Ui, id: &str, key: u64, add: impl FnOnce(&mut Ui) -> R)
 /// Keyboard focus: 2 px ring, 2 px outside the control.
 fn focus_ring(p: &Painter, r: &Response, rect: Rect, rad: f32) {
     if r.has_focus() {
-        p.rect_stroke(rect.expand(2.0), rad + 2.0, Stroke::new(2.0, TEXT), StrokeKind::Outside);
+        p.rect_stroke(rect.expand(2.0), rad + 2.0, Stroke::new(2.0, text()), StrokeKind::Outside);
     }
 }
 
@@ -217,18 +274,18 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     });
     let rect = out.response.rect;
-    ui.painter().set(slot, Shape::Vec(vec![Shape::rect_filled(rect, 16, w(18)), Shape::rect_stroke(rect, 16, Stroke::new(1.0, w(23)), StrokeKind::Inside)]));
+    ui.painter().set(slot, Shape::Vec(vec![Shape::rect_filled(rect, 16, mix(Color32::from_white_alpha(18), Color32::from_white_alpha(175))), Shape::rect_stroke(rect, 16, Stroke::new(1.0, w(23)), StrokeKind::Inside)]));
     out.inner
 }
 
 /// Secondary text (62 %).
 pub fn dim(t: &str) -> egui::RichText {
-    egui::RichText::new(t).color(TEXT2)
+    egui::RichText::new(t).color(text2())
 }
 
 /// Meta text (45 %).
 pub fn muted(t: &str) -> egui::RichText {
-    egui::RichText::new(t).color(TEXT3)
+    egui::RichText::new(t).color(text3())
 }
 
 /// Small status dot (8 px) in a 16 px box; only for a real state.
@@ -311,15 +368,15 @@ pub fn slider(ui: &mut Ui, v: &mut u8, width: f32) -> Response {
     p.rect_filled(Rect::from_min_max(pos2(x0 - 10.0, cy - 2.0), pos2(kx, cy + 2.0)), 2, fill);
     knob(p, pos2(kx, cy), kr);
     if resp.has_focus() {
-        p.circle_stroke(pos2(kx, cy), 12.0, Stroke::new(2.0, TEXT));
+        p.circle_stroke(pos2(kx, cy), 12.0, Stroke::new(2.0, text()));
     }
-    num_text(p, pos2(rect.right(), cy), &format!("{v} %"), 14.0, TEXT2);
+    num_text(p, pos2(rect.right(), cy), &format!("{v} %"), 14.0, text2());
     resp
 }
 
 /// (height, segment widths) of a segmented control.
 fn seg_dims<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>, big: bool) -> (f32, Vec<f32>) {
-    let ws = labels.map(|l| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(14.0), TEXT).size().x.ceil() + 32.0).collect();
+    let ws = labels.map(|l| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(14.0), text()).size().x.ceil() + 32.0).collect();
     (if big { 40.0 } else { 32.0 }, ws)
 }
 
@@ -368,13 +425,13 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     let thumb = Rect::from_min_size(pos2(tx, rect.top() + 4.0), vec2(tw, ih));
     let enabled = ui.is_enabled();
     let p = ui.painter();
-    p.rect_filled(rect, h / 2.0, Color32::from_black_alpha(56));
+    p.rect_filled(rect, h / 2.0, mix(Color32::from_black_alpha(56), Color32::from_black_alpha(16)));
     p.rect_stroke(rect, h / 2.0, Stroke::new(1.0, w(23)), StrokeKind::Inside);
-    p.rect_filled(thumb, ih / 2.0, if enabled { w(36) } else { w(22) });
-    p.rect_stroke(thumb, ih / 2.0, Stroke::new(1.0, w(46)), StrokeKind::Inside);
+    p.rect_filled(thumb, ih / 2.0, mix(Color32::from_white_alpha(if enabled { 36 } else { 22 }), Color32::WHITE));
+    p.rect_stroke(thumb, ih / 2.0, Stroke::new(1.0, mix(Color32::from_white_alpha(46), Color32::from_black_alpha(24))), StrokeKind::Inside);
     for (i, (_, label)) in items.iter().enumerate() {
         let k = ks[i].max(if resps[i].hovered() && enabled { 0.5 } else { 0.0 });
-        p.text(segs[i].center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), TEXT2.lerp_to_gamma(TEXT, k));
+        p.text(segs[i].center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), text2().lerp_to_gamma(text(), k));
         focus_ring(p, &resps[i], segs[i], ih / 2.0);
     }
     changed
@@ -382,7 +439,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
 
 /// Button: radius 10, hover lighter, press slightly smaller. `primary` = accent fill with white text; `min_w` = minimum width.
 pub fn pill_button(ui: &mut Ui, text: &str, primary: bool, min_w: f32) -> Response {
-    let col = if primary { Color32::WHITE } else { TEXT };
+    let col = if primary { Color32::WHITE } else { self::text() };
     let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(14.0), col);
     let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(min_w), 32.0), Sense::click());
     hand(ui, &resp);
@@ -411,7 +468,7 @@ pub fn swatch(ui: &mut Ui, c: [u8; 3], selected: bool) -> Response {
         p.circle_stroke(rect.center(), 13.0, Stroke::new(2.0, if en { ACCENT } else { w(110) }.gamma_multiply(t)));
     }
     if resp.has_focus() {
-        p.circle_stroke(rect.center(), 14.5, Stroke::new(1.5, TEXT));
+        p.circle_stroke(rect.center(), 14.5, Stroke::new(1.5, text()));
     }
     resp
 }
@@ -432,6 +489,72 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     paint(p, r);
     focus_ring(p, &resp, rect, rad);
     resp
+}
+
+/// Disk of radius `r` at `c` minus a disk of radius `rb` whose center is `d` away in direction `phi`: the two borders of the
+/// crescent, same number of points, same end points. Only for overlapping disks.
+fn crescent(c: egui::Pos2, r: f32, d: f32, phi: f32, rb: f32) -> (Vec<egui::Pos2>, Vec<egui::Pos2>) {
+    let angle = |a: f32, b: f32, o: f32| ((d * d + a * a - b * b) / (2.0 * d * a)).clamp(-1.0, 1.0).acos() + o;
+    let (al, be) = (angle(r, rb, 0.0), angle(rb, r, 0.0));
+    let cb = c + d * egui::Vec2::angled(phi);
+    let k = |i: usize| i as f32 / 24.0;
+    let outer = (0..=24).map(|i| c + r * egui::Vec2::angled(phi + al + (std::f32::consts::TAU - 2.0 * al) * k(i))).collect();
+    let inner = (0..=24).map(|i| cb + rb * egui::Vec2::angled(phi + std::f32::consts::PI - be + 2.0 * be * k(i))).collect();
+    (outer, inner)
+}
+
+/// Round button: the moon turns into the sun and back, a ring spreads from the click. True when flipped.
+pub fn theme_button(ui: &mut Ui, light_on: &mut bool, label: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+    hand(ui, &resp);
+    let now = ui.input(|i| i.time);
+    if resp.clicked() {
+        *light_on = !*light_on;
+        ui.data_mut(|d| d.insert_temp(resp.id, now));
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *light_on, label));
+    let t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("m"), *light_on, 0.45, egui::emath::easing::cubic_in_out);
+    let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
+    let r = pressed(ui, &resp, rect, 3.0);
+    let (c, k) = (r.center(), r.width() / 40.0);
+    let p = ui.painter();
+    p.circle_filled(c, r.width() / 2.0, w(14 + (hv * 14.0) as u8));
+    p.circle_stroke(c, r.width() / 2.0, Stroke::new(1.0, w(23)));
+    if let Some(at) = ui.data(|d| d.get_temp::<f64>(resp.id)) {
+        let q = ((now - at) as f32 / 0.4).clamp(0.0, 1.0);
+        if q < 1.0 {
+            p.circle_stroke(c, 20.0 + 8.0 * egui::emath::easing::cubic_out(q), Stroke::new(2.0, ACCENT.gamma_multiply(1.0 - q)));
+            ui.ctx().request_repaint();
+        }
+    }
+    let col = Color32::from_rgb(150, 175, 255).lerp_to_gamma(Color32::from_rgb(232, 150, 20), t);
+    // Disk shrinks, the bite that makes it a moon turns and slides off, rays grow while turning.
+    let (rad, rb) = ((10.0 - 4.0 * t) * k, 8.5 * k);
+    let (d, phi) = ((6.5 + (rad / k + 8.5 - 6.5) * t) * k, -0.7 - 1.6 * t);
+    if d >= rad + rb - 0.1 {
+        p.circle_filled(c, rad, col);
+    } else {
+        let (outer, inner) = crescent(c, rad, d, phi, rb);
+        let mut m = Mesh::default();
+        for i in 0..outer.len() {
+            m.colored_vertex(outer[i], col);
+            m.colored_vertex(inner[i], col);
+        }
+        for i in 0..outer.len() as u32 - 1 {
+            m.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+            m.add_triangle(2 * i + 1, 2 * i + 3, 2 * i + 2);
+        }
+        p.add(Shape::mesh(m));
+        p.add(Shape::closed_line(outer.into_iter().chain(inner.into_iter().rev()).collect(), Stroke::new(0.8, col)));
+    }
+    if t > 0.01 {
+        for i in 0..8 {
+            let v = egui::Vec2::angled(std::f32::consts::FRAC_PI_4 * i as f32 - (1.0 - t) * std::f32::consts::FRAC_PI_2);
+            p.line_segment([c + v * 9.0 * k, c + v * (9.0 + 3.5 * t) * k], Stroke::new(1.6, col.gamma_multiply(t)));
+        }
+    }
+    focus_ring(p, &resp, rect, 20.0);
+    resp.clicked()
 }
 
 /// Line icons, drawn on a 24 x 24 grid.
@@ -523,7 +646,7 @@ pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
 pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     ui.painter().rect_filled(r, 2, w(28));
-    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v.clamp(0.0, 1.0), r.height())), 2, if bad { ERR } else { ACCENT });
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v.clamp(0.0, 1.0), r.height())), 2, if bad { err() } else { ACCENT });
 }
 
 /// Line of the last `span` seconds, newest at the right. `pts` = (seconds ago, value), `range` = scale bottom and top.
@@ -537,13 +660,13 @@ pub fn history(ui: &mut Ui, pts: &[(f32, f32)], range: (f32, f32), unit: &str, s
         let v = range.0 + (range.1 - range.0) * k;
         let y = at((0.0, v)).y;
         p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, w(14)));
-        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{v:.0} {unit}"), font.clone(), TEXT3);
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{v:.0} {unit}"), font.clone(), text3());
     }
-    p.text(pos2(plot.left(), plot.bottom() + 6.0), Align2::LEFT_TOP, format!("-{:.0} min", span / 60.0), font.clone(), TEXT3);
-    p.text(pos2(plot.right(), plot.bottom() + 6.0), Align2::RIGHT_TOP, now, font, TEXT3);
+    p.text(pos2(plot.left(), plot.bottom() + 6.0), Align2::LEFT_TOP, format!("-{:.0} min", span / 60.0), font.clone(), text3());
+    p.text(pos2(plot.right(), plot.bottom() + 6.0), Align2::RIGHT_TOP, now, font, text3());
     p.add(Shape::line(pts.iter().map(|x| at(*x)).collect(), Stroke::new(2.0, ACCENT)));
     if let Some(x) = pts.last() {
-        p.circle_filled(at(*x), 4.0, TEXT);
+        p.circle_filled(at(*x), 4.0, text());
     }
 }
 
@@ -551,7 +674,7 @@ pub fn history(ui: &mut Ui, pts: &[(f32, f32)], range: (f32, f32), unit: &str, s
 /// (mouse, or arrow keys while focused); otherwise the curve is shown grey. `live` = current temperature marker.
 /// `seen` = lowest and highest temperature of the last minutes, shown as a band: that part of the curve matters.
 /// True if the curve changed.
-pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>, seen: Option<(f32, f32)>) -> bool {
+pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, steps: bool, live: Option<f32>, seen: Option<(f32, f32)>) -> bool {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
     let plot = Rect::from_min_max(rect.min + vec2(44.0, 8.0), rect.max - vec2(24.0, 24.0));
     let span = f32::from(T_MAX - T_MIN);
@@ -588,30 +711,35 @@ pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>, see
     for t in (T_MIN..=T_MAX).step_by(20) {
         let x = to_pos(f32::from(t), 0.0).x;
         p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, w(14)));
-        p.text(pos2(x, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{t} °C"), font.clone(), TEXT3);
+        p.text(pos2(x, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{t} °C"), font.clone(), text3());
     }
     for pct in (0..=100).step_by(25) {
         let y = to_pos(0.0, pct as f32).y;
         p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, w(14)));
-        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{pct} %"), font.clone(), TEXT3);
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{pct} %"), font.clone(), text3());
     }
     let col = if edit { ACCENT } else { w(90) };
     let mut line = vec![to_pos(f32::from(T_MIN), f32::from(c[0].1))];
-    line.extend(c.iter().map(|q| to_pos(f32::from(q.0), f32::from(q.1))));
+    for (i, q) in c.iter().enumerate() {
+        if steps && i > 0 {
+            line.push(to_pos(f32::from(q.0), f32::from(c[i - 1].1)));
+        }
+        line.push(to_pos(f32::from(q.0), f32::from(q.1)));
+    }
     line.push(to_pos(f32::from(T_MAX), f32::from(c[4].1)));
     p.add(Shape::line(line, Stroke::new(2.0, col)));
     if let Some(t) = live {
         let t = t.clamp(f32::from(T_MIN), f32::from(T_MAX));
-        let at = to_pos(t, f32::from(curve_percent(c, t)));
+        let at = to_pos(t, f32::from(if steps { step_percent(c, t) } else { curve_percent(c, t) }));
         p.line_segment([pos2(at.x, plot.top()), pos2(at.x, plot.bottom())], Stroke::new(1.0, w(30)));
-        p.circle_filled(at, 4.0, TEXT);
+        p.circle_filled(at, 4.0, text());
     }
     for (i, q) in c.iter().enumerate() {
         let at = to_pos(f32::from(q.0), f32::from(q.1));
         p.circle_filled(at, 5.0, col);
         p.circle_stroke(at, 5.0, Stroke::new(1.0, w(60)));
         if focus == Some(i) {
-            p.circle_stroke(at, 9.0, Stroke::new(2.0, TEXT));
+            p.circle_stroke(at, 9.0, Stroke::new(2.0, text()));
         }
     }
     *c != before
@@ -620,6 +748,12 @@ pub fn curve_plot(ui: &mut Ui, c: &mut Curve, edit: bool, live: Option<f32>, see
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crescent_borders_meet() {
+        let (o, i) = crescent(pos2(0.0, 0.0), 10.0, 6.5, -0.7, 8.5);
+        assert!((o[0] - i[0]).length() < 0.01 && (o[24] - i[24]).length() < 0.01, "{o:?} {i:?}");
+    }
 
     #[test]
     fn pops_in_on_change_only() {

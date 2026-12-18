@@ -119,9 +119,9 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
                 p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(l.rgb[0], l.rgb[1], l.rgb[2], a));
             }
         }
-        p.rect_stroke(r, if l.mode == Mode::Default { 3.0 * k } else { 0.0 }, Stroke::new(1.0, ui::w(60)), StrokeKind::Inside);
+        p.rect_stroke(r, if l.mode == Mode::Default { 3.0 * k } else { 0.0 }, Stroke::new(1.0, Color32::from_white_alpha(60)), StrokeKind::Inside);
     };
-    let bit = |x: f32, y: f32, w: f32, h: f32, a: u8| _ = p.rect_filled(at(x, y, w, h), 1.5 * k, ui::w(a));
+    let bit = |x: f32, y: f32, w: f32, h: f32, a: u8| _ = p.rect_filled(at(x, y, w, h), 1.5 * k, Color32::from_white_alpha(a));
     surface(at(0.0, h - 14.0, 160.0, 14.0), &g.taskbar, true);
     for i in 0..5 {
         bit(54.0 + 11.0 * i as f32, h - 10.5, 7.0, 7.0, 210);
@@ -139,7 +139,7 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
         Area::Search => {
             surface(at(24.0, top, 112.0, 60.0), &g.search, true);
             bit(30.0, top + 6.0, 100.0, 8.0, 90);
-            p.circle_stroke(at(34.0, top + 9.0, 0.0, 0.0).min, 2.0 * k, Stroke::new(k, ui::w(230)));
+            p.circle_stroke(at(34.0, top + 9.0, 0.0, 0.0).min, 2.0 * k, Stroke::new(k, Color32::from_white_alpha(230)));
             for i in 0..4 {
                 bit(30.0, top + 20.0 + 9.0 * i as f32, 6.0, 6.0, 210);
                 bit(40.0, top + 21.0 + 9.0 * i as f32, 40.0 - 6.0 * (i % 2) as f32, 4.0, 170);
@@ -153,7 +153,7 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
             }
             for i in 0..3 {
                 bit(58.0, top + 8.0 + 16.0 * i as f32, 76.0, 12.0, 40);
-                p.rect_filled(at(120.0, top + 11.0 + 16.0 * i as f32, 10.0, 6.0), 3.0 * k, if i == 1 { ui::w(90) } else { ui::ACCENT });
+                p.rect_filled(at(120.0, top + 11.0 + 16.0 * i as f32, 10.0, 6.0), 3.0 * k, if i == 1 { Color32::from_white_alpha(90) } else { ui::ACCENT });
             }
         }
         Area::All | Area::Explorer => {
@@ -179,7 +179,7 @@ fn picture(ui: &mut Ui, size: egui::Vec2, sel: bool, label: &str, area: Area, g:
     let r = ui::tile(ui, size, 12.0, sel, |p, r| {
         let pic = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.right() - 8.0, r.bottom() - 32.0));
         scene(p, pic, area, g);
-        p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), if sel { ui::TEXT } else { ui::TEXT2 });
+        p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), if sel { ui::text() } else { ui::text2() });
     });
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, label));
     r

@@ -10,6 +10,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod control;
+pub mod gpu;
 pub mod proto;
 pub mod state;
 

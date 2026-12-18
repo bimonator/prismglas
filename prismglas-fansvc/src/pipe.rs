@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(s.sh.lock().unwrap().state, FanState::default());
         assert!(!s.file.exists());
         // good request: saved atomically, answered with the new state, loop sees it
-        let want = FanState { preset: Preset::Full, curves: vec![] };
+        let want = FanState { preset: Preset::Full, ..Default::default() };
         let a = proto::parse_answer(&s.ask(format!("{}\n", proto::encode_set(&want)).as_bytes())).expect("answer");
         assert_eq!(a.state, want);
         assert_eq!(std::fs::read_to_string(&s.file).unwrap(), want.to_text());

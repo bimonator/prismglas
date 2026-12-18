@@ -519,22 +519,80 @@ pub fn save_rgb(path: &Path, s: &RgbState) -> std::io::Result<()> {
 
 // ---------------------------------------------------------------- app.txt
 
-/// Settings of the app itself.
+/// Tiles of the control center, in the order they are offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widget {
+    Profiles,
+    Temp,
+    Cpu,
+    Memory,
+    Gpu,
+    Space,
+    Fans,
+    Network,
+    Programs,
+    Disks,
+    Batteries,
+    Pc,
+}
+
+impl Widget {
+    pub const ALL: [Widget; 12] = [Widget::Profiles, Widget::Temp, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Space, Widget::Fans, Widget::Network, Widget::Programs, Widget::Disks, Widget::Batteries, Widget::Pc];
+    /// Shown until the user picks: without the three that are for the curious.
+    pub const DEFAULT: [Widget; 9] = [Widget::Profiles, Widget::Temp, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Space, Widget::Disks, Widget::Batteries, Widget::Pc];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Widget::Profiles => "profiles",
+            Widget::Temp => "temp",
+            Widget::Cpu => "cpu",
+            Widget::Memory => "memory",
+            Widget::Gpu => "gpu",
+            Widget::Space => "space",
+            Widget::Fans => "fans",
+            Widget::Network => "network",
+            Widget::Programs => "programs",
+            Widget::Disks => "disks",
+            Widget::Batteries => "batteries",
+            Widget::Pc => "pc",
+        }
+    }
+}
+
+/// Settings of the app itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub german: bool,
     /// Look for a new version when the app opens.
     pub updates: bool,
+    pub light: bool,
+    /// Control center tiles that are on, top to bottom.
+    pub widgets: Vec<Widget>,
 }
 
 impl Prefs {
     pub fn load(path: &Path) -> Prefs {
         let t = std::fs::read_to_string(path).unwrap_or_default().to_ascii_lowercase();
         let has = |s: &str| t.lines().any(|l| l.trim() == s);
-        Prefs { german: has("lang=de"), updates: !has("updates=off") }
+        let widgets = t.lines().find_map(|l| l.trim().strip_prefix("widgets=")).map_or_else(
+            || Widget::DEFAULT.to_vec(),
+            |v| {
+                let mut out = Vec::new();
+                for w in v.split(',').filter_map(|k| Widget::ALL.into_iter().find(|w| w.key() == k.trim())) {
+                    if !out.contains(&w) {
+                        out.push(w);
+                    }
+                }
+                out
+            },
+        );
+        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), widgets }
     }
-    pub fn save(self, path: &Path) -> std::io::Result<()> {
-        write_atomic(path, &format!("lang={}\nupdates={}\n", if self.german { "de" } else { "en" }, if self.updates { "on" } else { "off" }))
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let widgets: Vec<&str> = self.widgets.iter().map(|w| w.key()).collect();
+        let (lang, updates) = (if self.german { "de" } else { "en" }, if self.updates { "on" } else { "off" });
+        let theme = if self.light { "light" } else { "dark" };
+        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nwidgets={}\n", widgets.join(",")))
     }
 }
 
@@ -661,8 +719,8 @@ mod tests {
     #[test]
     fn prefs_default_to_english() {
         let p = tmp("prefs");
-        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true });
-        let g = Prefs { german: true, updates: false };
+        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, widgets: Widget::DEFAULT.to_vec() });
+        let g = Prefs { german: true, updates: false, light: true, widgets: vec![Widget::Network, Widget::Temp] };
         g.save(&p).unwrap();
         assert_eq!(Prefs::load(&p), g);
     }

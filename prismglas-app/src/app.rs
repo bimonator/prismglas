@@ -1,5 +1,6 @@
 //! The window: tab bar + six tabs. Immediate mode, repaints only on input or new readings.
 
+mod center;
 mod glass;
 mod light;
 mod pages;
@@ -149,6 +150,11 @@ pub struct App {
     update_later: bool,
     /// Look for a new version when the app opens.
     updates: bool,
+    light: bool,
+    /// Control center: tiles in order, "customize" is open, the profile applied last.
+    widgets: Vec<config::Widget>,
+    editing: bool,
+    profile: Option<usize>,
     /// Connectors per device index (for the LED-count section).
     zones: HashMap<u32, Vec<ZoneInfo>>,
     err: Option<String>,
@@ -249,7 +255,7 @@ fn advice(l: Lang, max: f32, p: Preset) -> &'static str {
 fn mode_picture(p: &Painter, r: Rect, m: Preset, name: &str, sel: bool) {
     let plot = Rect::from_min_max(r.min + vec2(16.0, 14.0), pos2(r.right() - 16.0, r.bottom() - 36.0));
     let at = |t: f32, v: f32| pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * v);
-    let col = if sel { ui::ACCENT } else { ui::TEXT3 };
+    let col = if sel { ui::ACCENT } else { ui::text3() };
     let v: Vec<egui::Pos2> = match m {
         Preset::Custom => [(0.0, 0.1), (0.3, 0.45), (0.65, 0.35), (1.0, 1.0)].map(|q| at(q.0, q.1)).to_vec(),
         _ => (0..=16).map(|k| k as f32 / 16.0).map(|t| at(t, (f32::from(fans::curve_percent(&fans::preset_curve(m), 25.0 + 70.0 * t)) - 20.0) / 80.0)).collect(),
@@ -263,7 +269,7 @@ fn mode_picture(p: &Painter, r: Rect, m: Preset, name: &str, sel: bool) {
             p.circle_filled(q, 4.0, col);
         }
     }
-    p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if sel { ui::TEXT } else { ui::TEXT2 });
+    p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if sel { ui::text() } else { ui::text2() });
 }
 
 /// Speed and duty of one fan, right-aligned (use inside a right-to-left layout): duty first = rightmost.
@@ -272,8 +278,13 @@ fn fan_values(ui: &mut Ui, l: Lang, f: &fans::FanStatus) {
     let rpm = f.rpm.map_or_else(|| "-".to_string(), |v| format!("{v} {}", tr(l, "U/min", "rpm")));
     for (w, text) in [(56.0, pct), (112.0, rpm)] {
         let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &text, 14.0, ui::TEXT);
+        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &text, 14.0, ui::text());
     }
+}
+
+/// NVIDIA's driver is there, so the fan service can ask the card for its temperature.
+fn has_nvidia() -> bool {
+    crate::lightsetup::system_tool("nvml.dll").is_file()
 }
 
 fn open_folder(p: &std::path::Path) {
@@ -290,6 +301,10 @@ impl App {
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
             updates: prefs.updates,
+            light: prefs.light,
+            widgets: prefs.widgets,
+            editing: false,
+            profile: None,
             update: Arc::new(Mutex::new(Update::Unknown)),
             update_later: false,
             driver_job: driverjob::State::default(),
@@ -341,6 +356,17 @@ impl App {
     fn flush_rgb(&mut self) {
         self.err = config::save_rgb(&self.paths.rgb, &self.rgb).err().map(|e| format!("{}: {e}", self.paths.rgb.display()));
         self.send_lights();
+        // No lighting server of our own yet (a profile was picked outside the Lighting tab): the headless run does it.
+        if self.worker.is_none() && !self.demo && self.err.is_none() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--apply").spawn();
+            }
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, widgets: self.widgets.clone() };
+        self.err = p.save(&self.paths.prefs).err().map(|e| format!("{}: {e}", self.paths.prefs.display()));
     }
 
     /// Demo keeps its own file (tests); the real setting goes to the service, which saves it.
@@ -357,7 +383,7 @@ impl App {
 
     /// Drives, batteries and conflicting programs, only while the Overview is open.
     fn poll_sys(&mut self, ctx: &egui::Context) {
-        if self.tab != Tab::Overview {
+        if self.tab != Tab::Overview || ctx.input(|i| i.viewport().minimized).unwrap_or(false) {
             self.sys_worker = None;
             return;
         }
@@ -452,7 +478,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui) {
         let l = self.lang;
         let tabs = [
-            (Tab::Overview, tr(l, "Überblick", "Overview")),
+            (Tab::Overview, tr(l, "Zentrale", "Home")),
             (Tab::Glas, tr(l, "Glas", "Glass")),
             (Tab::Licht, tr(l, "Beleuchtung", "Lighting")),
             (Tab::Fans, tr(l, "Lüfter", "Fans")),
@@ -461,11 +487,18 @@ impl App {
         ];
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
         ui.allocate_rect(row, Sense::hover());
-        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::TEXT);
+        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::text());
         let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw, row.top()), vec2(tw, 40.0))), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw - 52.0, row.top()), vec2(tw, 40.0))), |ui| {
             ui::segmented(ui, &mut self.tab, &tabs, true);
         });
+        let mut flipped = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - 40.0, row.top()), vec2(40.0, 40.0))), |ui| {
+            flipped = ui::theme_button(ui, &mut self.light, tr(l, "Helles Design", "Light mode"));
+        });
+        if flipped {
+            self.save_prefs();
+        }
     }
 
     /// Card with ONE sentence and at most one button; shows the progress / failure of the background job instead.
@@ -480,9 +513,9 @@ impl App {
                 ui.label(sentence);
                 match &job {
                     fansvc::Job::Declined => _ = ui.label(dim(tr(l, "Abgebrochen, es wurde nichts verändert", "Cancelled, nothing was changed"))),
-                    fansvc::Job::NoExe => _ = ui.colored_label(ui::ERR, tr(l, "prismglas-fansvc.exe fehlt neben der App", "prismglas-fansvc.exe is missing next to the app")),
+                    fansvc::Job::NoExe => _ = ui.colored_label(ui::err(), tr(l, "prismglas-fansvc.exe fehlt neben der App", "prismglas-fansvc.exe is missing next to the app")),
                     fansvc::Job::Failed(_) => {
-                        ui.colored_label(ui::ERR, tr(l, "Das hat nicht geklappt, Einzelheiten stehen in", "That did not work, details are in"));
+                        ui.colored_label(ui::err(), tr(l, "Das hat nicht geklappt, Einzelheiten stehen in", "That did not work, details are in"));
                         ui.label(dim(&fansvc::install_log().display().to_string()));
                     }
                     _ => {}
@@ -517,7 +550,7 @@ impl App {
             }
             B::NotInstalled => self.setup_card(ui, "install", tr(l, "Windows fragt einmal nach Administratorrechten", "Windows asks once for administrator rights"), tr(l, "Lüftersteuerung einrichten", "Set up fan control")),
             B::Starting => card(ui, |ui| match &snap.error {
-                Some((de, en)) => _ = ui.colored_label(ui::ERR, if l == Lang::De { de } else { en }),
+                Some((de, en)) => _ = ui.colored_label(ui::err(), if l == Lang::De { de } else { en }),
                 None => _ = ui.label(dim(tr(l, "Die Lüftersteuerung startet", "Fan control is starting"))),
             }),
             B::Unsupported => card(ui, |ui| {
@@ -548,7 +581,7 @@ impl App {
         let Some(snap) = self.fan_snap.as_ref().filter(|s| s.status == fans::BackendStatus::Running) else { return };
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(tr(l, "CPU-Temperatur", "CPU temperature"));
+                ui.heading(if self.fan.gpu { tr(l, "Wärmste Temperatur", "Warmest temperature") } else { tr(l, "CPU-Temperatur", "CPU temperature") });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(t) = snap.temp {
                         ui.heading(format!("{t:.0} °C"));
@@ -595,8 +628,21 @@ impl App {
                     }
                 }
             });
+            // Full power is flat and the BIOS has its own curve: nothing to step there.
+            if !matches!(self.fan.preset, Preset::Off | Preset::Full) {
+                ui.horizontal(|ui| {
+                    ui.label(dim(tr(l, "Stufen halten die Drehzahl, kurze Spitzen ändern nichts", "Steps hold the speed, short spikes change nothing")));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ch |= ui::toggle_end(ui, tr(l, "Stufen", "Steps"), &mut self.fan.steps));
+                });
+                if has_nvidia() {
+                    ui.horizontal(|ui| {
+                        ui.label(dim(tr(l, "Die Lüfter folgen der wärmeren von Prozessor und Grafikkarte", "The fans follow the warmer of processor and graphics card")));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ch |= ui::toggle_end(ui, tr(l, "Grafikkarte mitzählen", "Include graphics card"), &mut self.fan.gpu));
+                    });
+                }
+            }
             if let Some(e) = self.fan_err.as_deref().or(snap.error.as_ref().map(|(de, en)| if l == Lang::De { de.as_str() } else { en.as_str() })) {
-                ui.colored_label(ui::ERR, e);
+                ui.colored_label(ui::err(), e);
             }
         });
         ui.add_space(4.0);
@@ -608,7 +654,7 @@ impl App {
             if self.fan.preset != Preset::Off {
                 card(ui, |ui| {
                     ui.heading(tr(l, "Lüfterkurve", "Fan curve"));
-                    ui::curve_plot(ui, &mut fans::preset_curve(self.fan.preset), false, snap.temp, self.history.temp_range());
+                    ui::curve_plot(ui, &mut fans::preset_curve(self.fan.preset), false, self.fan.steps && self.fan.preset != Preset::Full, snap.temp, self.history.temp_range());
                 });
                 ui.add_space(4.0);
             }
@@ -632,7 +678,7 @@ impl App {
                         ui.heading(fan_name(l, &f.id));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
                     });
-                    changed = ui::curve_plot(ui, &mut curve, true, snap.temp, self.history.temp_range());
+                    changed = ui::curve_plot(ui, &mut curve, true, self.fan.steps, snap.temp, self.history.temp_range());
                     self.fan_chart(ui, &f.id);
                     ui.horizontal(|ui| {
                         reset = ui::pill_button(ui, tr(l, "Zurücksetzen", "Reset"), false, 0.0).clicked();
@@ -683,18 +729,19 @@ impl eframe::App for App {
         if self.tab == Tab::Licht && matches!(self.status, RgbStatus::Idle) {
             self.start_rgb(&ctx);
         }
+        ui::theme(&ctx, self.light);
         let fill = ui::bg(self.acrylic);
         egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(24, 16))).show(ui, |ui| {
             self.top_bar(ui);
             ui.add_space(4.0);
             if let Some(e) = self.err.clone() {
-                ui.colored_label(ui::ERR, format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
+                ui.colored_label(ui::err(), format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
             }
             let tab = self.tab;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui::enter(ui, "tab", tab as u64, |ui| {
                     ui.push_id(tab as u8, |ui| match tab {
-                        Tab::Overview => self.tab_overview(ui),
+                        Tab::Overview => self.tab_center(ui),
                         Tab::Glas => self.tab_glas(ui),
                         Tab::Licht => self.tab_licht(ui),
                         Tab::Fans => self.tab_fans(ui),
@@ -729,7 +776,7 @@ impl Drop for App {
     }
 }
 
-/// Window icon: 64x64 RGBA of `assets/logo.svg`.
+/// Window icon: 64x64 RGBA of `assets/logo.png`.
 pub const ICON: &[u8] = include_bytes!("../../assets/icon64.rgba");
 
 #[cfg(test)]
@@ -802,6 +849,54 @@ mod tests {
         assert_eq!((d.light.kind, d.light_of("D_LED1").kind), (Kind::Off, Kind::Off), "everything means everything");
         app.flush_rgb();
         assert_eq!(config::load_rgb(&f("lights.txt")), Some(RgbState { devices: vec![d] }));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Control center without a window: drag a tile name below another, switch one off, flip the theme.
+    #[test]
+    fn center_by_mouse() {
+        use crate::config::{Prefs, Widget};
+        let dir = std::env::temp_dir().join(format!("prismglas-center-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |n: &str| dir.join(n);
+        std::fs::write(f("app.txt"), "widgets=profiles,temp,cpu\n").unwrap();
+        let paths = Paths { config: f("config.txt"), rgb: f("lights.txt"), fans: f("fans.json"), openrgb: f("x"), prefs: f("app.txt"), battery: f("b"), logs: f("l") };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), paths, Tab::Overview, None, true);
+        app.editing = true;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(940.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let find = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+        };
+        for _ in 0..30 {
+            run(&mut app, vec![]);
+        }
+        std::thread::sleep(Duration::from_millis(250)); // the pop-in is over
+        let shapes = run(&mut app, vec![]);
+        let (from, to) = (find(&shapes, "Profiles").expect("row"), find(&shapes, "Processor").expect("row"));
+        let b = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mv = egui::Event::PointerMoved;
+        for e in [vec![mv(from)], vec![b(from, true)], vec![mv(from + vec2(0.0, 20.0))], vec![mv(to)], vec![mv(to)], vec![b(to, false)], vec![]] {
+            run(&mut app, e);
+        }
+        assert_eq!(app.widgets, [Widget::Temp, Widget::Cpu, Widget::Profiles]);
+        assert_eq!(Prefs::load(&f("app.txt")).widgets, app.widgets, "saved at once");
+        let at = pos2(896.0, 36.0);
+        for e in [vec![mv(at)], vec![b(at, true)], vec![b(at, false)], vec![]] {
+            run(&mut app, e);
+        }
+        assert!(app.light && Prefs::load(&f("app.txt")).light);
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,7 @@ use crate::install::{install_dir, state_dir};
 use crate::pipe;
 use prismglas_fan::control::{boot_secs, is_unsupported, Controller, Status};
 use prismglas_fan::proto::{Hw, PIPE_NAME};
+use prismglas_fan::gpu;
 use prismglas_fan::state::FanState;
 use prismglas_fan::{CpuTemp, FanHardware, PawnIo};
 use std::ffi::c_void;
@@ -211,7 +212,10 @@ fn work() {
         }
         if let Some((ctl, cpu)) = hw.as_mut() {
             let st = lock(&sh).state.clone();
-            let temp = cpu.as_ref().and_then(|c| c.read().ok());
+            let mut temp = cpu.as_ref().and_then(|c| c.read().ok());
+            if st.gpu {
+                temp = gpu::warmest(temp, gpu::temperature());
+            }
             match ctl.guarded(|c| c.tick(&st, temp, now)) {
                 Some(s) => {
                     let mut g = lock(&sh);

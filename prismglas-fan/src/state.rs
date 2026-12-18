@@ -87,6 +87,11 @@ pub fn curve_percent(c: &Curve, temp: f32) -> u8 {
     (v.round() as u8).clamp(MIN_PCT, 100)
 }
 
+/// Step mode: the value of the last point reached, held flat until the next one.
+pub fn step_percent(c: &Curve, temp: f32) -> u8 {
+    c.iter().rev().find(|p| temp >= f32::from(p.0)).unwrap_or(&c[0]).1.clamp(MIN_PCT, 100)
+}
+
 /// Make any curve valid: x in range and strictly rising, y within `MIN_PCT..=100` and not falling.
 pub fn normalize(c: &mut Curve) {
     for p in c.iter_mut() {
@@ -122,11 +127,15 @@ pub fn drag_point(c: &mut Curve, i: usize, temp: f32, pct: f32) {
 pub struct FanState {
     pub preset: Preset,
     pub curves: Vec<(String, Curve)>,
+    /// Curves as stairs with hysteresis instead of straight lines.
+    pub steps: bool,
+    /// Follow the graphics card too when it is warmer than the processor.
+    pub gpu: bool,
 }
 
 impl Default for FanState {
     fn default() -> Self {
-        FanState { preset: Preset::Off, curves: Vec::new() }
+        FanState { preset: Preset::Off, curves: Vec::new(), steps: false, gpu: false }
     }
 }
 
@@ -140,6 +149,8 @@ impl FanState {
     pub fn parse(text: &str) -> FanState {
         let mut s = FanState::default();
         s.preset = json_get(text, "mode").and_then(|v| Preset::parse(&v)).unwrap_or(s.preset);
+        s.steps = json_get(text, "steps").is_some_and(|v| v == "on");
+        s.gpu = json_get(text, "gpu").is_some_and(|v| v == "on");
         for e in json_get(text, "curves").unwrap_or_default().split(';') {
             let Some((id, pts)) = e.split_once('=') else { continue };
             let p: Vec<(u8, u8)> = pts.split(',').filter_map(|p| p.split_once(':')).filter_map(|(t, v)| Some((t.trim().parse().ok()?, v.trim().parse().ok()?))).collect();
@@ -170,7 +181,10 @@ impl FanState {
             .map(|(id, c)| format!("{}={}", clean_id(id), c.iter().map(|(t, p)| format!("{t}:{p}")).collect::<Vec<_>>().join(",")))
             .collect::<Vec<_>>()
             .join(";");
-        format!("{{\"mode\":\"{}\",\"curves\":{}}}\n", self.preset.name(), json_str(&curves))
+        // Only written when on, so files and clients without the field stay valid.
+        let steps = if self.steps { ",\"steps\":\"on\"" } else { "" };
+        let gpu = if self.gpu { ",\"gpu\":\"on\"" } else { "" };
+        format!("{{\"mode\":\"{}\",\"curves\":{}{steps}{gpu}}}\n", self.preset.name(), json_str(&curves))
     }
 
     /// Own curve of a connector (Normal until the user changed it).
@@ -253,6 +267,14 @@ mod tests {
     }
 
     #[test]
+    fn steps_hold_until_the_next_point() {
+        let c = preset_curve(Preset::Normal);
+        assert_eq!([step_percent(&c, 10.0), step_percent(&c, 49.9), step_percent(&c, 50.0), step_percent(&c, 120.0)], [25, 25, 40, 100]);
+        let s = FanState { preset: Preset::Quiet, steps: true, gpu: true, ..Default::default() };
+        assert_eq!(FanState::parse_strict(&s.to_text()), Some(s));
+    }
+
+    #[test]
     fn normalize_repairs() {
         let mut c: Curve = [(90, 5), (10, 200), (10, 50), (200, 0), (0, 0)];
         normalize(&mut c);
@@ -276,7 +298,7 @@ mod tests {
 
     #[test]
     fn json_roundtrip_and_old_files() {
-        let mut s = FanState { preset: Preset::Custom, curves: Vec::new() };
+        let mut s = FanState { preset: Preset::Custom, ..Default::default() };
         let mut c = preset_curve(Preset::Quiet);
         c[1] = (55, 30);
         s.set_curve("CPU_FAN", c);
@@ -307,7 +329,7 @@ mod tests {
 
     #[test]
     fn strict_accepts_only_canonical_text() {
-        let mut s = FanState { preset: Preset::Custom, curves: Vec::new() };
+        let mut s = FanState { preset: Preset::Custom, ..Default::default() };
         s.set_curve("fan1", preset_curve(Preset::Quiet));
         let t = s.to_text();
         assert_eq!(FanState::parse_strict(&t), Some(s.clone()));

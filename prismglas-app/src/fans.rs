@@ -200,7 +200,7 @@ mod tests {
         let s = d.poll();
         assert_eq!((s.status, s.fans.len()), (BackendStatus::Running, 3));
         assert!(s.fans.iter().all(|f| f.percent.is_none()), "mode off: the BIOS drives, no percent");
-        d.set(&FanState { preset: Preset::Full, curves: vec![] }).unwrap();
+        d.set(&FanState { preset: Preset::Full, ..Default::default() }).unwrap();
         assert!(d.poll().fans.iter().all(|f| f.percent == Some(100)));
         assert_eq!(d.poll().state.unwrap().preset, Preset::Full);
     }
@@ -210,7 +210,7 @@ mod tests {
         let w = FanWorker::spawn(Box::new(Demo::new()), || {});
         let first = w.rx.recv_timeout(Duration::from_secs(3));
         assert!(matches!(first, Ok(Msg::Snap(_))));
-        w.set(&FanState { preset: Preset::Full, curves: vec![] });
+        w.set(&FanState { preset: Preset::Full, ..Default::default() });
         let mut full = false;
         for _ in 0..4 {
             if let Ok(Msg::Snap(s)) = w.rx.recv_timeout(Duration::from_secs(3)) {

@@ -2,3 +2,4 @@
 pub mod disks;
 pub mod drivers;
 pub mod rivals;
+pub mod stats;

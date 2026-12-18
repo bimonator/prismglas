@@ -16,9 +16,10 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 
 - **Glass** for taskbar, Start menu, search, Windows Settings and the tab bar of File Explorer
 - **Lighting** for your motherboard and other devices OpenRGB supports
-- **Fans**: quiet, normal, full power or your own curve
+- **Fans**: quiet, normal, full power or your own curve, smooth or in steps, following the processor or the warmer graphics card
 - **Drivers**: NVIDIA and Windows Update with one click
-- **Overview**: temperatures, SSD health, mouse and headset battery, hardware at a glance
+- **Home**: your own tiles for temperatures, load, memory, free space, SSD health, batteries and more
+- **Profiles** (gaming, work, night) switch fans, lights and glass in one click, in a dark or light app
 
 ![Prismglas, Lighting tab](docs/img/lighting.png)
 

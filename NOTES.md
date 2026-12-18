@@ -188,6 +188,21 @@ from `%ProgramFiles%\PawnIO`. Test: `target-l\release\examples\faninfo.exe [--js
 - Shared ISA bus mutex `Global\Access_ISABUS.HTP.Method` is taken around each chip access (OpenRGB/other tools).
 - Writing only through `open_control` (fan service); see "Fan service".
 
+## Fan steps
+`"steps":"on"` in fans.json turns the curves into stairs: a level is kept until the temperature is 4 C below the point that raised it, and the
+smoothing is twice as slow. Written only when on, so older files stay valid.
+
+## Lights after shutdown
+The board's controller keeps the last color on standby power, and Windows starts no program during shutdown. The fix is the BIOS setting
+"LEDs in Sleep, Hibernation, and Soft Off States" (Gigabyte); the Lighting tab says so.
+
+## Control center, profiles, light mode
+The first tab is made of tiles (`prismglas-app/src/app/center.rs`); order and visibility are `widgets=` in app.txt. `sysinfo.rs` reads load and
+traffic every 2 s and the rest every 6 s, only while that tab is open and not minimized. A profile is a folder
+`%APPDATA%\prismglas\profiles\<play|work|night>` with copies of fans.json, lights.txt and config.txt. Light mode (`theme=light`) is one palette in
+`ui.rs` that cross-fades; only Prismglas, not Windows. With `"gpu":"on"` the fan service follows the warmer of CPU and card (`prismglas-fan/src/gpu.rs`,
+nvml.dll from System32 only).
+
 ## Fan service (`prismglas-fansvc`, service `PrismglasFan`, LocalSystem)
 `install`/`uninstall` (elevated, started by the app) copy to `%ProgramFiles%\Prismglas`, because a SYSTEM service must never load code or modules from a
 user-writable folder. State in `%ProgramData%\Prismglas` (`fans.json`, `originals.txt`; users read only). Pipe `\\.\pipe\PrismglasFan`:
@@ -217,8 +232,8 @@ come from `*.download.nvidia.com`; the elevated side copies it to `%ProgramFiles
 `-s -noreboot Display.Driver HDAudio.Driver Display.PhysX` (only these parts, else NVIDIA adds its app; 0 = done, 1 = restart needed). Windows' 32.0.16.1088 = NVIDIA's 610.88. `driverjob.rs` joins both: one search, one administrator prompt.
 
 ## Logo
-`assets/logo.svg` is the source. `assets/prismglas.ico` goes into every exe through `assets/icon.rs` (build scripts, `windres`); up to 32 px it holds a
-larger drawing without the wide margin. `assets/icon64.rgba` is the window icon.
+`assets/logo.png` is the owner's picture (cropped to a rounded square). `assets/prismglas.ico` goes into every exe through `assets/icon.rs`
+(build scripts, `windres`), up to 40 px with a tighter crop. `assets/icon64.rgba` is the window icon.
 
 ## Updates (`prismglas-app/src/update.rs`, `scripts/release.ps1`)
 `releases/latest` of the repository -> tag newer than the app -> `Prismglas-Setup.exe`, SHA256 compared with the `digest` GitHub publishes -> setup with

@@ -1,7 +1,7 @@
 //! Overview tab, non-UI part: what the PC tells about itself, read on background threads.
 
 use crate::lightsetup::{system_tool, CREATE_NO_WINDOW};
-use prismglas_sys::{disks, drivers, rivals};
+use prismglas_sys::{disks, drivers, rivals, stats};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -77,9 +77,18 @@ pub struct Snap {
     pub batteries: Vec<Battery>,
     /// Running programs that control the same fans or lights.
     pub rivals: Vec<&'static str>,
+    /// Since the reading before: processor load in percent, network bytes per second (down, up).
+    pub load: u8,
+    pub net: (u64, u64),
+    /// (letter, free, size)
+    pub drives: Vec<(char, u64, u64)>,
+    /// Programs with the most memory in use.
+    pub top: Vec<(String, u64)>,
 }
 
-/// Reads every 5 s while the Overview is open; dropped = thread ends.
+const TICK: Duration = Duration::from_secs(2);
+
+/// Load and traffic every 2 s, the slower rest every third time, only while the control center is open; dropped = thread ends.
 pub struct SysWorker {
     pub rx: Receiver<Snap>,
     _stop: Sender<()>,
@@ -89,18 +98,27 @@ impl SysWorker {
     pub fn spawn(battery: PathBuf, repaint: impl Fn() + Send + 'static) -> SysWorker {
         let ((tx, rx), (stop, stopped)) = (channel(), channel::<()>());
         std::thread::spawn(move || {
-            let mut last = None;
-            loop {
-                let s = read(&battery);
-                if last.as_ref() != Some(&s) {
-                    last = Some(s.clone());
-                    if tx.send(s).is_err() {
+            let (mut snap, mut sent) = (Snap::default(), None);
+            let (mut cpu, mut net) = (stats::cpu_times(), stats::net_bytes());
+            let mut wait = Duration::from_millis(300); // a first load value right away
+            for n in 0u64.. {
+                if n % 3 == 0 {
+                    read(&battery, &mut snap);
+                }
+                if stopped.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+                    break;
+                }
+                let (c, t) = (stats::cpu_times(), stats::net_bytes());
+                snap.load = load(cpu, c);
+                let per_s = |new: u64, old: u64| (new.saturating_sub(old) as f64 / wait.as_secs_f64()) as u64;
+                snap.net = (per_s(t.0, net.0), per_s(t.1, net.1));
+                (cpu, net, wait) = (c, t, TICK);
+                if sent.as_ref() != Some(&snap) {
+                    sent = Some(snap.clone());
+                    if tx.send(snap.clone()).is_err() {
                         break;
                     }
                     repaint();
-                }
-                if stopped.recv_timeout(Duration::from_secs(5)) != Err(RecvTimeoutError::Timeout) {
-                    break;
                 }
             }
         });
@@ -108,13 +126,29 @@ impl SysWorker {
     }
 }
 
-fn read(battery: &Path) -> Snap {
-    Snap { pc: pc(), disks: disks::list(), batteries: parse_batteries(&std::fs::read_to_string(battery).unwrap_or_default()), rivals: rivals::running() }
+/// Busy share of the processor time that passed between two `cpu_times` readings.
+fn load(old: (u64, u64), new: (u64, u64)) -> u8 {
+    let (idle, total) = (new.0.saturating_sub(old.0), new.1.saturating_sub(old.1));
+    (100 * total.saturating_sub(idle)).checked_div(total).unwrap_or(0).min(100) as u8
+}
+
+fn read(battery: &Path, s: &mut Snap) {
+    s.pc = pc();
+    s.disks = disks::list();
+    s.batteries = parse_batteries(&std::fs::read_to_string(battery).unwrap_or_default());
+    s.rivals = rivals::running();
+    s.drives = stats::drives();
+    s.top = stats::top_memory(5);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processor_load() {
+        assert_eq!((load((0, 0), (75, 100)), load((10, 100), (10, 200)), load((5, 5), (5, 5))), (25, 100, 0));
+    }
 
     #[test]
     fn gpu_line() {

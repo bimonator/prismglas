@@ -128,7 +128,7 @@ mod tests {
     use crate::state::Preset;
 
     fn answer() -> Answer {
-        let mut s = FanState { preset: Preset::Custom, curves: vec![] };
+        let mut s = FanState { preset: Preset::Custom, ..Default::default() };
         s.set_curve("fan1", crate::state::preset_curve(Preset::Quiet));
         Answer {
             version: "0.1.0".into(),
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn requests() {
         assert_eq!(parse_request("get\r\n"), Ok(Request::Get));
-        let s = FanState { preset: Preset::Full, curves: vec![] };
+        let s = FanState { preset: Preset::Full, ..Default::default() };
         assert_eq!(parse_request(&encode_set(&s)), Ok(Request::Set(s)));
         for bad in ["", "GET", "get x", "set", "set {}", "set junk", "reboot", "set {\"mode\":\"turbo\",\"curves\":\"\"}"] {
             assert!(parse_request(bad).is_err(), "{bad:?}");

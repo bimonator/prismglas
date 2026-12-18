@@ -16,9 +16,10 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 
 - **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
 - **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann
-- **Lüfter**: leise, normal, volle Leistung oder eigene Kurve
+- **Lüfter**: leise, normal, volle Leistung oder eigene Kurve, fließend oder in Stufen, nach Prozessor oder der wärmeren Grafikkarte
 - **Treiber**: NVIDIA und Windows Update mit einem Klick
-- **Überblick**: Temperaturen, SSD-Zustand, Akku von Maus und Headset, deine Hardware
+- **Zentrale**: eigene Kacheln für Temperaturen, Auslastung, Speicher, freien Platz, SSD-Zustand, Akkus und mehr
+- **Profile** (Spielen, Arbeit, Nacht) stellen Lüfter, Licht und Glas mit einem Klick um, in hellem oder dunklem Design
 
 ![Prismglas, Reiter Beleuchtung](docs/img/lighting.png)
 

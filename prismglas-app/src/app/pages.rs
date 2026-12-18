@@ -1,7 +1,6 @@
 //! Overview, Drivers and Settings tabs.
 
 use super::*;
-use crate::config::Prefs;
 use crate::sysinfo::Battery;
 use crate::update;
 use prismglas_sys::{disks::Disk, drivers};
@@ -66,14 +65,14 @@ fn facts(ui: &mut Ui, items: &[(&str, String)]) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     for (i, (k, v)) in items.iter().enumerate() {
         let at = rect.left_top() + vec2(w * i as f32, 0.0);
-        ui.painter().text(at, Align2::LEFT_TOP, k, FontId::proportional(12.0), ui::TEXT2);
-        ui.painter().text(at + vec2(0.0, 18.0), Align2::LEFT_TOP, v, FontId::proportional(16.0), ui::TEXT);
+        ui.painter().text(at, Align2::LEFT_TOP, k, FontId::proportional(12.0), ui::text2());
+        ui.painter().text(at + vec2(0.0, 18.0), Align2::LEFT_TOP, v, FontId::proportional(16.0), ui::text());
     }
 }
 
 impl App {
-    pub(super) fn tab_overview(&mut self, ui: &mut Ui) {
-        self.rival_card(ui);
+    /// Above the control center, only when there is something to say.
+    pub(super) fn notices(&mut self, ui: &mut Ui) {
         if matches!(update::get(&self.update), Update::Available(_) | Update::Installing) {
             self.update_card(ui);
             ui.add_space(4.0);
@@ -84,19 +83,9 @@ impl App {
             self.driver_job_card(ui);
             ui.add_space(4.0);
         }
-        self.temperature_card(ui);
-        let Some(s) = self.sys.clone() else { return };
-        ui.add_space(4.0);
-        self.pc_card(ui, &s.pc);
-        for d in &s.disks {
-            ui.add_space(4.0);
-            self.disk_card(ui, d);
-        }
-        ui.add_space(4.0);
-        self.battery_card(ui, &s.batteries);
     }
 
-    fn pc_card(&self, ui: &mut Ui, pc: &Pc) {
+    pub(super) fn pc_card(&self, ui: &mut Ui, pc: &Pc) {
         let l = self.lang;
         let gib = |b: u64| (b as f64 / f64::from(1u32 << 30)).round();
         let up = match pc.uptime_min {
@@ -129,7 +118,7 @@ impl App {
         let Some(r) = self.sys.as_ref().map(|s| &s.rivals).filter(|r| !r.is_empty()) else { return };
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui::icon(ui, ui::Icon::Warn, ui::ERR);
+                ui::icon(ui, ui::Icon::Warn, ui::err());
                 ui.heading(format!("{} {}", r.join(", "), tr(l, "läuft gleichzeitig", "is running too")));
             });
             ui.label(tr(l, "Stört sich mit Prismglas, benutze nur eins von beiden", "Gets in the way of Prismglas, use only one of them"));
@@ -137,19 +126,19 @@ impl App {
         ui.add_space(4.0);
     }
 
-    fn disk_card(&self, ui: &mut Ui, d: &Disk) {
+    pub(super) fn disk_card(&self, ui: &mut Ui, d: &Disk) {
         let l = self.lang;
         let v = verdict(d);
         let bad = matches!(v, Verdict::Worn | Verdict::Failing | Verdict::Hot);
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let letters: String = d.letters.iter().map(|c| format!("{c}:  ")).collect();
-                ui::icon(ui, ui::Icon::Disk, ui::TEXT2);
+                ui::icon(ui, ui::Icon::Disk, ui::text2());
                 ui.heading(format!("{letters}{}", d.model));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(verdict_text(l, v)).color(if bad { ui::ERR } else { ui::TEXT2 }));
+                    ui.label(egui::RichText::new(verdict_text(l, v)).color(if bad { ui::err() } else { ui::text2() }));
                     if v != Verdict::Unknown {
-                        ui::status_dot(ui, if bad { ui::ERR } else { ui::OK });
+                        ui::status_dot(ui, if bad { ui::err() } else { ui::OK });
                     }
                 });
             });
@@ -174,12 +163,12 @@ impl App {
         });
     }
 
-    fn battery_card(&mut self, ui: &mut Ui, b: &[Battery]) {
+    pub(super) fn battery_card(&mut self, ui: &mut Ui, b: &[Battery]) {
         let l = self.lang;
         let mut ch = false;
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui::icon(ui, ui::Icon::Battery, ui::TEXT2);
+                ui::icon(ui, ui::Icon::Battery, ui::text2());
                 ui.heading(tr(l, "Akkus", "Batteries"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ch = ui::toggle_end(ui, tr(l, "In der Taskleiste zeigen", "Show in the taskbar"), &mut self.glass.battery));
             });
@@ -191,7 +180,7 @@ impl App {
                     ui.label(&x.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(48.0, 24.0), Sense::hover());
-                        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &format!("{} %", x.pct), 14.0, ui::TEXT);
+                        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &format!("{} %", x.pct), 14.0, ui::text());
                         if x.charging {
                             ui.label(dim(tr(l, "lädt", "charging")));
                         }
@@ -220,7 +209,7 @@ impl App {
             ui.heading(tr(l, "Installiert", "Installed"));
             for d in &list {
                 ui.horizontal(|ui| {
-                    ui::icon(ui, class_icon(d.class), ui::TEXT2);
+                    ui::icon(ui, class_icon(d.class), ui::text2());
                     ui.label(&d.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Intel dates its chipset drivers 1968 on purpose, so that they never look newer than others.
@@ -239,7 +228,7 @@ impl App {
         ui.add_space(4.0);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui::icon(ui, ui::Icon::Board, ui::TEXT2);
+                ui::icon(ui, ui::Icon::Board, ui::text2());
                 ui.label(&board.model);
                 ui.label(dim(&format!("BIOS {}, {}", board.bios, board.bios_date)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -289,10 +278,10 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let (i, c) = match d.step {
-                    _ if bad => (ui::Icon::Warn, ui::ERR),
-                    Step::Ready if all > 0 => (ui::Icon::Download, ui::TEXT),
-                    s if s.busy() || s == Step::Idle => (ui::Icon::Download, ui::TEXT3),
-                    Step::Declined => (ui::Icon::Warn, ui::TEXT3),
+                    _ if bad => (ui::Icon::Warn, ui::err()),
+                    Step::Ready if all > 0 => (ui::Icon::Download, ui::text()),
+                    s if s.busy() || s == Step::Idle => (ui::Icon::Download, ui::text3()),
+                    Step::Declined => (ui::Icon::Warn, ui::text3()),
                     _ => (ui::Icon::Check, ui::OK),
                 };
                 ui::icon(ui, i, c);
@@ -323,7 +312,7 @@ impl App {
             let mut row = |ui: &mut Ui, i: ui::Icon, name: &str, size: &str, id: &str| {
                 let mut on = !skip.contains(id);
                 ui.horizontal(|ui| {
-                    ui::icon(ui, i, ui::TEXT2);
+                    ui::icon(ui, i, ui::text2());
                     ui.label(name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui::toggle(ui, &mut on).changed() && !skip.remove(id) {
@@ -421,7 +410,7 @@ impl App {
                 Update::Installing => tr(l, "Wird geladen, danach startet Prismglas neu", "Downloading, then Prismglas restarts"),
                 Update::Available(_) => tr(l, "Die Taskleiste verschwindet kurz, offene Ordner werden geschlossen", "The taskbar disappears briefly, open folders are closed"),
             };
-            ui.label(egui::RichText::new(t).color(if st == Update::Failed { ui::ERR } else { ui::TEXT2 }));
+            ui.label(egui::RichText::new(t).color(if st == Update::Failed { ui::err() } else { ui::text2() }));
         });
         let ctx = ui.ctx().clone();
         if check {
@@ -448,8 +437,7 @@ impl App {
             });
         });
         if (self.lang, self.updates) != before {
-            let p = Prefs { german: self.lang == Lang::De, updates: self.updates };
-            self.err = p.save(&self.paths.prefs).err().map(|e| format!("{}: {e}", self.paths.prefs.display()));
+            self.save_prefs();
         }
         ui.add_space(4.0);
         card(ui, |ui| {

@@ -4,7 +4,7 @@
 //! restore the originals; the originals are written to `originals.txt` (with a boot id) BEFORE the first write, so a
 //! hard-killed process does not mistake our manual values for the BIOS state; after sleep the register is checked every tick.
 
-use crate::state::{curve_percent, FanState, Preset};
+use crate::state::{curve_percent, step_percent, FanState, Preset};
 use crate::{clamp_percent, Executor, FanError, FanReading, Original, Result, SuperIo};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -17,6 +17,8 @@ const BOOT_TOL: i64 = 30;
 const HOT_C: f32 = 90.0;
 /// Ticks without writing after the fans were handed back (30 s), then the next try.
 const HOLDOFF: u8 = 15;
+/// Step mode goes down a level only this far below the point that raised it.
+const HYSTERESIS_C: f32 = 4.0;
 /// From here on no smoothing.
 const WARM_C: f32 = 80.0;
 const BAD_TICKS: u8 = 3;
@@ -87,10 +89,10 @@ fn ramp(prev: Option<u8>, raw: u8) -> u8 {
 }
 
 /// CPU spikes of a second or two (opening a program) must not make the fans howl: follow with about 6 s delay.
-/// From 80 C and on the first value there is no delay.
-fn smooth(prev: Option<f32>, t: f32) -> f32 {
+/// Step mode follows twice as slowly. From 80 C and on the first value there is no delay.
+fn smooth(prev: Option<f32>, t: f32, steps: bool) -> f32 {
     match prev {
-        Some(p) if t < WARM_C => p + (t - p) * 0.3,
+        Some(p) if t < WARM_C => p + (t - p) * if steps { 0.15 } else { 0.3 },
         _ => t,
     }
 }
@@ -227,7 +229,7 @@ impl<E: Executor> Controller<E> {
             return Ok(());
         };
         self.temp_bad = 0;
-        let calm = smooth(self.smooth, temp);
+        let calm = smooth(self.smooth, temp, st.steps);
         self.smooth = Some(calm);
         if !self.fans.iter().any(|f| f.gave_up) {
             self.error = None;
@@ -253,7 +255,15 @@ impl<E: Executor> Controller<E> {
                 f_reset(&mut self.fans[i]);
                 continue;
             }
-            let raw = if temp >= HOT_C || f.stall >= BOOST_AT { 100 } else { curve_percent(&st.active_curve(&id), calm).max(f.floor) };
+            let curve = st.active_curve(&id);
+            let wanted = if st.steps {
+                // Stay where we are while that is between "level for this temperature" and "level for a bit warmer".
+                let up = step_percent(&curve, calm);
+                f.written.unwrap_or(up).clamp(up, step_percent(&curve, calm + HYSTERESIS_C))
+            } else {
+                curve_percent(&curve, calm)
+            };
+            let raw = if temp >= HOT_C || f.stall >= BOOST_AT { 100 } else { wanted.max(f.floor) };
             let target = clamp_percent(ramp(f.written, raw));
             // Same duty and the register is still in manual mode: nothing to do. A BIOS reset (sleep) shows as `pct == None`.
             if f.written == Some(target) && pct.is_some() {
@@ -361,7 +371,7 @@ mod tests {
     }
 
     fn state(p: Preset) -> FanState {
-        FanState { preset: p, curves: Vec::new() }
+        FanState { preset: p, ..Default::default() }
     }
 
     /// Fan 1 + 2 spin, fan 3 absent; BIOS curve on both (ctrl 0x80), board temp 40 C.
@@ -646,10 +656,10 @@ mod tests {
 
     #[test]
     fn spikes_are_smoothed_but_not_heat() {
-        assert_eq!(smooth(None, 60.0), 60.0);
-        assert_eq!(smooth(Some(40.0), 70.0), 49.0);
-        assert_eq!(smooth(Some(40.0), 80.0), 80.0);
-        let t = (0..10).fold(40.0, |p, _| smooth(Some(p), 70.0));
+        assert_eq!(smooth(None, 60.0, false), 60.0);
+        assert_eq!(smooth(Some(40.0), 70.0, false), 49.0);
+        assert_eq!(smooth(Some(40.0), 80.0, false), 80.0);
+        let t = (0..10).fold(40.0, |p, _| smooth(Some(p), 70.0, false));
         assert!(t > 69.0, "20 s of load are followed: {t}");
     }
 
@@ -677,5 +687,12 @@ mod tests {
         assert_eq!(st.temp, Some(70.0));
         let st = c.tick(&state(Preset::Normal), Some(50.0), 4000);
         assert_eq!(st.temp, Some(50.0));
+    }
+
+    #[test]
+    fn step_mode_does_not_flap() {
+        let c = preset_curve(Preset::Normal); // 50 C raises to 40 %
+        let level = |prev: u8, t: f32| prev.clamp(step_percent(&c, t), step_percent(&c, t + HYSTERESIS_C));
+        assert_eq!([level(25, 49.0), level(25, 50.0), level(40, 47.0), level(40, 45.0)], [25, 40, 40, 25]);
     }
 }
