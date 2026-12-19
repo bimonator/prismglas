@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn icon_and_hue() {
-        assert_eq!((ICON.len(), ICON[3], ICON[(32 * 64 + 32) * 4 + 3]), (64 * 64 * 4, 0, 255), "corner transparent, center opaque");
+        assert_eq!((ICON.len(), ICON[3], ICON[(32 * 64 + 32) * 4 + 3], ICON[(40 * 64 + 20) * 4 + 3]), (64 * 64 * 4, 0, 0, 255), "only the letter: corner and its hole clear, the blade opaque");
         assert_eq!(hue(0.0), Color32::from_rgb(255, 0, 0));
         assert_eq!(hue(1.0 / 3.0), Color32::from_rgb(0, 255, 0));
     }

@@ -232,8 +232,8 @@ come from `*.download.nvidia.com`; the elevated side copies it to `%ProgramFiles
 `-s -noreboot Display.Driver HDAudio.Driver Display.PhysX` (only these parts, else NVIDIA adds its app; 0 = done, 1 = restart needed). Windows' 32.0.16.1088 = NVIDIA's 610.88. `driverjob.rs` joins both: one search, one administrator prompt.
 
 ## Logo
-`assets/logo.png` is the owner's picture (cropped to a rounded square). `assets/prismglas.ico` goes into every exe through `assets/icon.rs`
-(build scripts, `windres`), up to 40 px with a tighter crop. `assets/icon64.rgba` is the window icon.
+`assets/logo.png` is the owner's picture, only the letter, the rest transparent. `assets/prismglas.ico` goes into every exe through
+`assets/icon.rs` (build scripts, `windres`). `assets/icon64.rgba` is the window icon.
 
 ## Updates (`prismglas-app/src/update.rs`, `scripts/release.ps1`)
 `releases/latest` of the repository -> tag newer than the app -> `Prismglas-Setup.exe`, SHA256 compared with the `digest` GitHub publishes -> setup with
