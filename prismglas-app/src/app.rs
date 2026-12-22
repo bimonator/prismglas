@@ -1,6 +1,9 @@
 //! The window: tab bar + six tabs. Immediate mode, repaints only on input or new readings.
 
 mod center;
+mod games;
+mod learn;
+mod news;
 mod glass;
 mod light;
 mod pages;
@@ -11,6 +14,7 @@ use crate::{fansvc, lightsetup};
 use crate::rgbwork::{sort_devices, Msg, Worker};
 use crate::driverjob::{self, Step};
 use crate::gpu;
+use crate::later::Later;
 use crate::sysinfo::{Snap, SysWorker};
 use crate::ui::{self, card, dim, muted};
 use crate::update::{Update, UpdateState};
@@ -141,7 +145,7 @@ pub struct App {
     rgb_dirty: HashSet<u32>,
     sys_worker: Option<SysWorker>,
     sys: Option<Snap>,
-    drivers: Option<(prismglas_sys::drivers::Board, Vec<prismglas_sys::drivers::Driver>)>,
+    drivers: Later<(prismglas_sys::drivers::Board, Vec<prismglas_sys::drivers::Driver>)>,
     driver_job: driverjob::State,
     /// Offered drivers the user switched off.
     driver_skip: HashSet<String>,
@@ -151,6 +155,24 @@ pub struct App {
     /// Look for a new version when the app opens.
     updates: bool,
     light: bool,
+    keep_lights: bool,
+    /// Start with Windows: wanted, and what Windows really does.
+    want_start: bool,
+    starts: bool,
+    no_lights: bool,
+    /// Version whose news were shown, and whether they are open.
+    seen: String,
+    news: bool,
+    space: Later<prismglas_sys::space::Space>,
+    /// The clean-up question is open.
+    cleaning: bool,
+    games: Later<Vec<games::Game>>,
+    /// Game whose window is open, and what it switches.
+    game: Option<usize>,
+    game_fans: bool,
+    game_light: bool,
+    task: Option<learn::Task>,
+    report: String,
     /// Control center: tiles in order, "customize" is open, the profile applied last.
     widgets: Vec<config::Widget>,
     editing: bool,
@@ -272,17 +294,40 @@ fn mode_picture(p: &Painter, r: Rect, m: Preset, name: &str, sel: bool) {
     p.text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if sel { ui::text() } else { ui::text2() });
 }
 
-/// Speed and duty of one fan, right-aligned (use inside a right-to-left layout): duty first = rightmost.
-fn fan_values(ui: &mut Ui, l: Lang, f: &fans::FanStatus) {
-    let pct = f.percent.map_or_else(|| "BIOS".to_string(), |p| format!("{p} %"));
-    let rpm = f.rpm.map_or_else(|| "-".to_string(), |v| format!("{v} {}", tr(l, "U/min", "rpm")));
-    for (w, text) in [(56.0, pct), (112.0, rpm)] {
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-        ui::num_text(ui.painter(), pos2(rect.right(), rect.center().y), &text, 14.0, ui::text());
-    }
+/// One fan at a glance: how hard it works as a ring, its speed, and a word for how loud that is.
+fn fan_head(ui: &mut Ui, l: Lang, f: &fans::FanStatus) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+        ui::ring(ui.painter(), r.center(), 32.0, f.percent.map_or_else(|| f.rpm.unwrap_or(0) as f32 / 2000.0, |p| f32::from(p) / 100.0), ui::ACCENT);
+        light::fan(ui.painter(), r.center(), 22.0, None, ui::text2());
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(8.0);
+            ui.heading(fan_name(l, &f.id));
+            let word = match f.percent {
+                None => tr(l, "vom BIOS gesteuert", "run by the BIOS"),
+                Some(0..=39) => tr(l, "leise", "quiet"),
+                Some(40..=69) => tr(l, "mittel", "medium"),
+                Some(_) => tr(l, "laut", "loud"),
+            };
+            ui.label(dim(&f.percent.map_or_else(|| word.to_string(), |p| format!("{p} %, {word}"))));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(dim(tr(l, "U/min", "rpm")));
+            ui.label(egui::RichText::new(f.rpm.map_or_else(|| "-".into(), |v| v.to_string())).size(24.0).family(FontFamily::Name(ui::SEMIBOLD.into())));
+        });
+    });
 }
 
-/// NVIDIA's driver is there, so the fan service can ask the card for its temperature.
+/// Curve for this PC from what it measured: quiet up to a bit above its own idle temperature, then steadily up,
+/// full power from 88 °C. A PC that already got hot blows earlier.
+fn best_curve((idle, hot): (f32, f32)) -> fans::Curve {
+    let knee = (idle + 6.0).clamp(38.0, 55.0) as u8;
+    let more = if hot >= 80.0 { 10 } else { 0 };
+    [(30, 20), (knee, 28), (65, 48 + more), (78, 74 + more), (88, 100)]
+}
+
 fn has_nvidia() -> bool {
     crate::lightsetup::system_tool("nvml.dll").is_file()
 }
@@ -296,12 +341,32 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Paths, tab: Tab, lang: Option<Lang>, demo: bool) -> App {
         ui::setup(&cc.egui_ctx);
         let acrylic = ui::enable_backdrop(cc);
-        let prefs = config::Prefs::load(&paths.prefs);
-        let app = App {
+        let mut prefs = config::Prefs::load(&paths.prefs);
+        // Settings of an older version: this is the first start after an update.
+        let updated = !demo && paths.prefs.is_file() && prefs.seen != crate::update::VERSION;
+        if updated && prefs.seen.is_empty() {
+            let at = prefs.widgets.len().min(1);
+            prefs.widgets.splice(at..at, [config::Widget::Games, config::Widget::Learn]);
+        }
+        let mut app = App {
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
             updates: prefs.updates,
             light: prefs.light,
+            keep_lights: prefs.keep_lights,
+            want_start: prefs.autostart,
+            starts: demo || crate::autostart::is_on(),
+            no_lights: prefs.no_lights,
+            seen: prefs.seen,
+            news: updated,
+            space: Later::default(),
+            cleaning: false,
+            games: Later::default(),
+            game: None,
+            game_fans: true,
+            game_light: true,
+            task: None,
+            report: String::new(),
             widgets: prefs.widgets,
             editing: false,
             profile: None,
@@ -309,7 +374,7 @@ impl App {
             update_later: false,
             driver_job: driverjob::State::default(),
             driver_skip: HashSet::new(),
-            drivers: None,
+            drivers: Later::default(),
             sys_worker: None,
             sys: None,
             keys: Vec::new(),
@@ -341,6 +406,10 @@ impl App {
             acrylic,
             paths,
         };
+        if !demo && app.seen != crate::update::VERSION {
+            app.seen = crate::update::VERSION.into();
+            app.save_prefs();
+        }
         if app.updates && !app.demo {
             app.check_update(&cc.egui_ctx);
             let _ = std::fs::remove_file(gpu::file(&app.paths.logs.join("update"))); // 1 GB, left if the window was closed while downloading
@@ -365,8 +434,18 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, widgets: self.widgets.clone() };
+        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, keep_lights: self.keep_lights, autostart: self.want_start, no_lights: self.no_lights, seen: self.seen.clone(), widgets: self.widgets.clone() };
         self.err = p.save(&self.paths.prefs).err().map(|e| format!("{}: {e}", self.paths.prefs.display()));
+    }
+
+    /// Demo and tests never touch the registry.
+    fn set_start(&mut self, on: bool) {
+        if !self.demo {
+            crate::autostart::set(on);
+        }
+        self.starts = if self.demo { on } else { crate::autostart::is_on() };
+        self.want_start = on;
+        self.save_prefs();
     }
 
     /// Demo keeps its own file (tests); the real setting goes to the service, which saves it.
@@ -457,6 +536,10 @@ impl App {
         self.keys = self.devices.iter().map(|d| keys[&d.index].clone()).collect();
         self.sel_dev = self.devices.first().map_or(0, |d| d.index);
         self.status = RgbStatus::Ready;
+        if !self.demo && self.no_lights != self.devices.is_empty() {
+            self.no_lights = self.devices.is_empty();
+            self.save_prefs();
+        }
     }
 
     fn poll_worker(&mut self) {
@@ -477,7 +560,7 @@ impl App {
     /// Title left, floating pill tab bar right.
     fn top_bar(&mut self, ui: &mut Ui) {
         let l = self.lang;
-        let tabs = [
+        let mut tabs = vec![
             (Tab::Overview, tr(l, "Zentrale", "Home")),
             (Tab::Glas, tr(l, "Glas", "Glass")),
             (Tab::Licht, tr(l, "Beleuchtung", "Lighting")),
@@ -485,6 +568,7 @@ impl App {
             (Tab::Drivers, tr(l, "Treiber", "Drivers")),
             (Tab::Settings, tr(l, "Einstellungen", "Settings")),
         ];
+        tabs.retain(|t| t.0 != Tab::Licht || !self.no_lights || self.tab == Tab::Licht);
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
         ui.allocate_rect(row, Sense::hover());
         ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::text());
@@ -533,7 +617,10 @@ impl App {
         use fans::BackendStatus as B;
         let l = self.lang;
         let Some(snap) = self.fan_snap.clone() else {
-            card(ui, |ui| ui.label(dim(tr(l, "Lüftersteuerung wird geprüft", "Checking fan control"))));
+            for n in [2, 6, 4] {
+                ui::skeleton_card(ui, n);
+                ui.add_space(4.0);
+            }
             return;
         };
         let footer = matches!(snap.status, B::Running | B::Unsupported | B::Starting) && fansvc::service_installed() && fansvc::job(&self.fan_job) != fansvc::Job::Running;
@@ -551,7 +638,11 @@ impl App {
             B::NotInstalled => self.setup_card(ui, "install", tr(l, "Windows fragt einmal nach Administratorrechten", "Windows asks once for administrator rights"), tr(l, "Lüftersteuerung einrichten", "Set up fan control")),
             B::Starting => card(ui, |ui| match &snap.error {
                 Some((de, en)) => _ = ui.colored_label(ui::err(), if l == Lang::De { de } else { en }),
-                None => _ = ui.label(dim(tr(l, "Die Lüftersteuerung startet", "Fan control is starting"))),
+                None => {
+                    ui.label(dim(tr(l, "Die Lüftersteuerung startet", "Fan control is starting")));
+                    let w = ui.available_width();
+                    ui::skeleton(ui, vec2(w, 88.0), 12.0);
+                }
             }),
             B::Unsupported => card(ui, |ui| {
                 ui.label(tr(l, "Dieses Mainboard wird für die Lüftersteuerung nicht unterstützt, die Lüfter laufen wie vom BIOS vorgesehen", "This mainboard is not supported for fan control, the fans keep running as the BIOS sets them"));
@@ -641,6 +732,23 @@ impl App {
                     });
                 }
             }
+            if let Some(range) = self.history.temp_range() {
+                let best = best_curve(range);
+                let on = self.fan.preset == Preset::Custom && snap.fans.iter().all(|f| self.fan.active_curve(&f.id) == best);
+                ui.horizontal(|ui| {
+                    if ui::pill_button(ui, tr(l, "Beste Kurve für diesen PC", "Best curve for this PC"), true, 0.0).clicked() {
+                        for id in snap.fans.iter().map(|f| f.id.as_str()).chain([fans::ALL]) {
+                            self.fan.set_curve(id, best);
+                        }
+                        (self.fan.preset, self.fan.steps, self.fan.gpu) = (Preset::Custom, true, has_nvidia());
+                        ch = true;
+                    }
+                    if on {
+                        ui::icon(ui, ui::Icon::Check, ui::OK);
+                    }
+                    ui.label(dim(&format!("{} {} °C, {} 88 °C", tr(l, "Leise bis", "Quiet up to"), best[1].0, tr(l, "volle Kraft ab", "full power from"))));
+                });
+            }
             if let Some(e) = self.fan_err.as_deref().or(snap.error.as_ref().map(|(de, en)| if l == Lang::De { de.as_str() } else { en.as_str() })) {
                 ui.colored_label(ui::err(), e);
             }
@@ -658,26 +766,20 @@ impl App {
                 });
                 ui.add_space(4.0);
             }
-            for f in &snap.fans {
+            ui::flow(ui, snap.fans.len(), |ui, i| {
                 card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading(fan_name(l, &f.id));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
-                    });
-                    self.fan_chart(ui, &f.id);
+                    fan_head(ui, l, &snap.fans[i]);
+                    self.fan_chart(ui, &snap.fans[i].id);
                 });
-                ui.add_space(4.0);
-            }
+            });
         } else {
             let mut apply_all = None;
-            for f in &snap.fans {
+            ui::flow(ui, snap.fans.len(), |ui, i| {
+                let f = &snap.fans[i];
                 let mut curve = self.fan.active_curve(&f.id);
                 let (mut changed, mut reset, mut all) = (false, false, false);
                 card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading(fan_name(l, &f.id));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
-                    });
+                    fan_head(ui, l, f);
                     changed = ui::curve_plot(ui, &mut curve, true, self.fan.steps, snap.temp, self.history.temp_range());
                     self.fan_chart(ui, &f.id);
                     ui.horizontal(|ui| {
@@ -685,7 +787,6 @@ impl App {
                         all = ui::pill_button(ui, tr(l, "Auf alle Lüfter anwenden", "Apply to all fans"), false, 0.0).clicked();
                     });
                 });
-                ui.add_space(4.0);
                 if reset {
                     curve = fans::preset_curve(Preset::Normal);
                 }
@@ -696,7 +797,7 @@ impl App {
                 if all {
                     apply_all = Some(curve);
                 }
-            }
+            });
             if let Some(c) = apply_all {
                 for id in snap.fans.iter().map(|f| f.id.as_str()).chain([fans::ALL]) {
                     self.fan.set_curve(id, c);
@@ -732,6 +833,10 @@ impl eframe::App for App {
         ui::theme(&ctx, self.light);
         let fill = ui::bg(self.acrylic);
         egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(24, 16))).show(ui, |ui| {
+            // Full screen: lines and pictures do not stretch without end.
+            let all = ui.max_rect();
+            let page = Rect::from_center_size(all.center(), vec2(all.width().min(1440.0), all.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             self.top_bar(ui);
             ui.add_space(4.0);
             if let Some(e) = self.err.clone() {
@@ -750,7 +855,9 @@ impl eframe::App for App {
                     });
                 });
             });
+            });
         });
+        self.windows(&ctx);
     }
 
     /// Transparent window: the acrylic behind it must shine through.
@@ -782,6 +889,15 @@ pub const ICON: &[u8] = include_bytes!("../../assets/icon64.rgba");
 #[cfg(test)]
 mod tests {
     use super::{light::hue, *};
+
+    #[test]
+    fn best_curve_rises_and_ends_full() {
+        for t in [(20.0, 30.0), (38.0, 62.0), (70.0, 95.0)] {
+            let c = best_curve(t);
+            assert!(c.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "{c:?}");
+            assert_eq!(fans::curve_percent(&c, 90.0), 100);
+        }
+    }
 
     #[test]
     fn icon_and_hue() {
@@ -823,9 +939,21 @@ mod tests {
         // Widget ids settle in the first frames; a click is press and release in frames of their own.
         let mut run = |app: &mut App, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 1211.0))), events, ..Default::default() };
-            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame)).textures_delta.clear();
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+            out.shapes
         };
+        for _ in 0..3 {
+            run(&mut app, vec![]);
+        }
+        // Everything below the device tiles keeps its place to the row "Everything".
+        let shapes = run(&mut app, vec![]);
+        let dy = shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Everything" => Some(t.pos.y + t.galley.size().y / 2.0 - 376.0),
+            _ => None,
+        }).expect("row");
         let mut click = |app: &mut App, x: f32, y: f32| {
+            let y = y + dy;
             let b = |pressed| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             for e in [vec![], vec![egui::Event::PointerMoved(pos2(x, y))], vec![b(true)], vec![b(false)], vec![]] {
                 run(app, e);

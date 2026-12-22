@@ -56,7 +56,11 @@ pub fn start(dest: PathBuf, st: &SetupState, repaint: impl Fn() + Send + 'static
 }
 
 pub fn system_tool(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(name)
+    let mut b = [0u16; 260];
+    // Asked from Windows, not from the environment: every program of the user can change that, and this may run elevated.
+    // SAFETY: the buffer is passed with its length.
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut b)) } as usize;
+    PathBuf::from(if n == 0 || n > b.len() { r"C:\Windows\System32".into() } else { String::from_utf16_lossy(&b[..n]) }).join(name)
 }
 
 pub fn run(tool: &str, args: &[&std::ffi::OsStr]) -> bool {

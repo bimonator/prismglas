@@ -35,34 +35,171 @@ fn place_rect(p: Place) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
-/// The case; every place shows the light of its connector. `lit` = look per place, `sel` = outlined place. Returns the clicked one.
+/// Color of an effect at `u` (0..=1) along the LEDs.
+fn lit_at(x: Light, u: f32) -> Color32 {
+    let dark = Color32::from_rgb(20, 20, 28);
+    match x.kind {
+        Kind::Off => dark,
+        Kind::Static => rgb(x.color),
+        Kind::Breathing => dark.lerp_to_gamma(rgb(x.color), 1.0 - (u * 2.0 - 1.0).abs()),
+        Kind::Cycle | Kind::Rainbow => hue(u),
+    }
+}
+
+/// Fan with a light ring; without a light only its outline.
+pub(super) fn fan(p: &Painter, c: egui::Pos2, r: f32, light: Option<Light>, line: Color32) {
+    let at = |a: f32, r: f32| c + r * vec2(a.cos(), a.sin());
+    match light {
+        Some(x) => {
+            for k in 0..32 {
+                let a = |k: usize| k as f32 / 32.0 * std::f32::consts::TAU;
+                p.line_segment([at(a(k), r - 2.0), at(a(k + 1) + 0.02, r - 2.0)], Stroke::new(4.0, lit_at(x, k as f32 / 32.0)));
+            }
+        }
+        None => _ = p.circle_stroke(c, r - 1.0, Stroke::new(1.5, line)),
+    }
+    for k in 0..7 {
+        let a = k as f32 / 7.0 * std::f32::consts::TAU;
+        p.add(egui::Shape::line((0..=4).map(|i| at(a + i as f32 * 0.18, r * (0.25 + 0.13 * i as f32))).collect(), Stroke::new(1.5, line)));
+    }
+    p.circle_filled(c, r * 0.18, line);
+}
+
+/// One part of the PC, drawn as it looks through the glass side of the case.
+fn part(p: &Painter, pl: Place, r: Rect, light: Option<Light>, line: Color32) {
+    let frame = |r: Rect, rad: f32| _ = p.rect_stroke(r, rad, Stroke::new(1.5, line), StrokeKind::Inside);
+    let strip = |r: Rect| _ = light.map(|x| p.add(light_shape(r, x.kind, x.color)));
+    let radius = |a: f32, b: f32| a.min(b) / 2.0;
+    match pl {
+        Place::Rear => fan(p, r.center(), radius(r.width(), r.height()) - 2.0, light, line),
+        Place::Cooler => {
+            frame(r, 6.0);
+            fan(p, r.center(), radius(r.width(), r.height()) - 5.0, light, line);
+        }
+        Place::Front => {
+            for k in 0..3 {
+                fan(p, pos2(r.center().x, r.top() + r.height() * (k as f32 + 0.5) / 3.0), radius(r.width(), r.height() / 3.0) - 2.0, light, line);
+            }
+        }
+        Place::Memory => {
+            for k in 0..4 {
+                let s = Rect::from_min_size(pos2(r.left() + 1.0 + 9.0 * k as f32, r.top()), vec2(6.0, r.height()));
+                frame(s, 2.0);
+                strip(Rect::from_min_size(s.min, vec2(6.0, 24.0)));
+            }
+        }
+        Place::Graphics => {
+            frame(r, 6.0);
+            for x in [0.25, 0.6] {
+                fan(p, pos2(r.left() + r.width() * x, r.top() + 17.0), 13.0, None, line);
+            }
+            strip(Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 7.0), pos2(r.right() - 6.0, r.bottom() - 3.0)));
+        }
+        Place::Top | Place::Bottom => {
+            frame(r, 6.0);
+            for k in 0..8 {
+                let x = r.left() + r.width() * (k as f32 + 1.0) / 9.0;
+                p.line_segment([pos2(x - 4.0, r.top() + 8.0), pos2(x + 4.0, r.top() + 8.0)], Stroke::new(1.5, line));
+            }
+            strip(Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 11.0), pos2(r.right() - 6.0, r.bottom() - 5.0)));
+        }
+    }
+}
+
+/// The open case; every part shows the light of its connector. `lit` = look per place, `sel` = outlined place. Returns the clicked one.
 fn case_picture(ui: &mut Ui, l: Lang, lit: &[(Place, Light)], sel: Option<Place>, placing: bool) -> Option<Place> {
     let (rect, base) = ui.allocate_exact_size(CASE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, 12, Color32::from_black_alpha(56));
     p.rect_stroke(rect, 12, Stroke::new(1.0, ui::w(46)), StrokeKind::Inside);
+    // Mainboard behind the parts.
+    p.rect_filled(Rect::from_min_max(pos2(72.0, 48.0), pos2(194.0, 222.0)).translate(rect.min.to_vec2()), 4, ui::w(10));
     let mut hit = None;
     for pl in Place::ALL {
         let r = place_rect(pl).translate(rect.min.to_vec2());
-        let resp = ui.interact(r, base.id.with(pl as u8), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(r, base.id.with(pl as u8), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(place_label(l, pl));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, place_label(l, pl)));
         let light = lit.iter().find(|x| x.0 == pl).map(|x| x.1);
-        p.rect_filled(r, 8, ui::w(if resp.hovered() { 30 } else { 14 }));
-        // Strip of light at the lower edge, so the label stays readable on any color.
-        let strip = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 12.0), pos2(r.right() - 6.0, r.bottom() - 6.0));
-        if let Some(x) = light {
-            p.add(light_shape(strip, x.kind, x.color));
+        let on = sel == Some(pl) || resp.has_focus();
+        part(&p, pl, r, light, ui::w(if resp.hovered() || placing { 190 } else { 110 }));
+        if on {
+            p.rect_stroke(r.expand(4.0), 8, Stroke::new(2.0, ui::ACCENT), StrokeKind::Inside);
         }
-        let (stroke, wide) = if sel == Some(pl) || resp.has_focus() { (ui::ACCENT, 2.0) } else { (ui::w(if placing { 110 } else { 40 }), 1.0) };
-        p.rect_stroke(r, 8, Stroke::new(wide, stroke), StrokeKind::Inside);
-        let g = p.layout(place_label(l, pl).into(), FontId::proportional(12.0), if light.is_some() { ui::text() } else { ui::text2() }, r.width() - 4.0);
-        let dy = if light.is_some() { 5.0 } else { 0.0 };
-        p.galley(r.center() - g.size() / 2.0 - vec2(0.0, dy), g, ui::text());
         if resp.clicked() {
             hit = Some(pl);
         }
     }
     hit
+}
+
+/// A device as a line drawing in a 96 x 64 box, its light on it where the real one shines.
+fn device_picture(p: &Painter, r: Rect, kind: &str, laptop: bool, light: Option<Light>, line: Color32) {
+    let k = (r.width() / 96.0).min(r.height() / 64.0);
+    let o = r.center() - vec2(48.0, 32.0) * k;
+    let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(o + vec2(x, y) * k, vec2(w, h) * k);
+    let s = Stroke::new(1.5, line);
+    let frame = |r: Rect, rad: f32| _ = p.rect_stroke(r, rad * k, s, StrokeKind::Middle);
+    let glow = |r: Rect| _ = light.map(|x| p.add(light_shape(r, x.kind, x.color)));
+    let path = |v: &[(f32, f32)]| _ = p.add(egui::Shape::line(v.iter().map(|q| o + vec2(q.0, q.1) * k).collect(), s));
+    match kind.to_ascii_lowercase().as_str() {
+        "motherboard" if laptop => {
+            frame(rect(20.0, 6.0, 56.0, 38.0), 4.0);
+            path(&[(20.0, 46.0), (10.0, 58.0), (86.0, 58.0), (76.0, 46.0)]);
+            glow(rect(26.0, 49.0, 44.0, 5.0));
+        }
+        "motherboard" => {
+            frame(rect(30.0, 2.0, 36.0, 60.0), 5.0);
+            for y in [15.0, 32.0, 49.0] {
+                fan(p, o + vec2(48.0, y) * k, 8.0 * k, light, line);
+            }
+        }
+        "keyboard" => {
+            frame(rect(4.0, 16.0, 88.0, 32.0), 4.0);
+            for row in 0..3 {
+                for c in 0..10 {
+                    let key = rect(9.0 + 8.0 * c as f32, 21.0 + 8.0 * row as f32, 6.0, 6.0);
+                    match light {
+                        Some(x) => _ = p.rect_filled(key, 1, lit_at(x, c as f32 / 9.0)),
+                        None => _ = p.rect_filled(key, 1, line.gamma_multiply(0.5)),
+                    }
+                }
+            }
+        }
+        "mouse" => {
+            frame(rect(31.0, 2.0, 34.0, 60.0), 17.0);
+            path(&[(48.0, 2.0), (48.0, 24.0)]);
+            path(&[(31.0, 26.0), (65.0, 26.0)]);
+            p.rect_filled(rect(46.0, 9.0, 4.0, 10.0), 2.0 * k, line);
+            glow(rect(40.0, 42.0, 16.0, 7.0));
+        }
+        "headset" => {
+            let v: Vec<(f32, f32)> = (0..=16).map(|i| (180.0 + 180.0 * i as f32 / 16.0f32).to_radians()).map(|a| (48.0 + 22.0 * a.cos(), 30.0 + 24.0 * a.sin())).collect();
+            path(&v);
+            frame(rect(20.0, 30.0, 12.0, 24.0), 5.0);
+            frame(rect(64.0, 30.0, 12.0, 24.0), 5.0);
+            glow(rect(23.0, 38.0, 6.0, 8.0));
+            glow(rect(67.0, 38.0, 6.0, 8.0));
+        }
+        "dram" => {
+            frame(rect(6.0, 18.0, 84.0, 28.0), 3.0);
+            for c in 0..6 {
+                frame(rect(12.0 + 12.5 * c as f32, 30.0, 9.0, 10.0), 1.0);
+            }
+            glow(rect(8.0, 20.0, 80.0, 6.0));
+        }
+        "gpu" => {
+            frame(rect(6.0, 12.0, 84.0, 36.0), 4.0);
+            for x in [27.0, 66.0] {
+                fan(p, o + vec2(x, 28.0) * k, 13.0 * k, None, line);
+            }
+            glow(rect(10.0, 43.0, 76.0, 4.0));
+            path(&[(20.0, 48.0), (20.0, 53.0), (52.0, 53.0), (52.0, 48.0)]);
+        }
+        _ => {
+            frame(rect(6.0, 26.0, 84.0, 12.0), 6.0);
+            glow(rect(10.0, 29.0, 76.0, 6.0));
+        }
+    }
 }
 
 impl App {
@@ -84,7 +221,17 @@ impl App {
     fn light_setup_card(&mut self, ui: &mut Ui) {
         let l = self.lang;
         let RgbStatus::Failed(e) = &self.status else {
-            card(ui, |ui| ui.label(tr(l, "Suche Geräte", "Looking for devices")));
+            card(ui, |ui| {
+                ui.heading(tr(l, "Geräte", "Devices"));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for _ in 0..4 {
+                        ui::skeleton(ui, vec2(136.0, 112.0), 12.0);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui::skeleton_card(ui, 4);
             return;
         };
         let missing = e.is_none();
@@ -149,6 +296,14 @@ impl App {
             self.case_card(ui, &zones, &mut cfg);
         } else {
             self.sel_zone = None;
+            // Mouse, headset and the like: the device itself in large, with the light it has now.
+            if let Some(d) = self.devices.iter().find(|d| d.index == self.sel_dev) {
+                ui.add_space(4.0);
+                card(ui, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
+                    device_picture(ui.painter(), r, &d.kind, self.laptop(), Some(cfg.light), ui::text2());
+                });
+            }
         }
         ui.add_space(4.0);
         let mut light = self.sel_zone.as_ref().map_or(cfg.light, |z| cfg.light_of(z));
@@ -162,12 +317,31 @@ impl App {
             }
         }
         ui.add_space(4.0);
-        // The boards hold the last color on standby power, and Windows starts no program while it shuts down.
-        ui.label(dim(tr(self.lang, "Licht nach dem Herunterfahren noch an? Im BIOS „LEDs in Sleep, Hibernation, and Soft Off States“ ausschalten (Gigabyte).", "Lights still on after shutdown? Turn off \"LEDs in Sleep, Hibernation, and Soft Off States\" in the BIOS (Gigabyte).")));
+        card(ui, |ui| self.off_row(ui));
         if cfg != before {
             *self.rgb.device_mut(&key) = cfg;
             self.rgb_dirty.insert(self.sel_dev);
             self.rgb_d.poke();
+        }
+    }
+
+    fn laptop(&self) -> bool {
+        self.sys.as_ref().is_some_and(|s| s.pc.bios.laptop)
+    }
+
+    /// Switch: lights off while the PC is off. The starter does it, it reads the same setting.
+    pub(super) fn off_row(&mut self, ui: &mut Ui) {
+        let l = self.lang;
+        let mut off = !self.keep_lights;
+        ui.horizontal(|ui| {
+            ui::icon(ui, ui::Icon::Bulb, ui::text2());
+            ui.label(tr(l, "Licht aus, wenn der PC aus ist", "Lights off while the PC is off"))
+                .on_hover_text(tr(l, "Geht direkt bei Gigabyte-Mainboards. Bei anderen im BIOS „LEDs in Sleep, Hibernation, and Soft Off States“ oder Ähnliches ausschalten.", "Works directly on Gigabyte boards. On others turn off \"LEDs in Sleep, Hibernation, and Soft Off States\" or similar in the BIOS."));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui::toggle(ui, &mut off));
+        });
+        if off == self.keep_lights {
+            self.keep_lights = !off;
+            self.save_prefs();
         }
     }
 
@@ -184,18 +358,41 @@ impl App {
                 });
             });
             if self.devices.is_empty() {
-                ui.label(tr(l, "Keine Geräte gefunden", "No devices found"));
+                ui.label(if self.laptop() { tr(l, "Dieser Laptop hat kein Licht, das Prismglas steuern kann", "This laptop has no lights Prismglas can control") } else { tr(l, "Keine Geräte mit Licht gefunden", "No devices with lights found") });
             }
-            for d in &self.devices {
-                let sel = d.index == self.sel_dev;
-                let r = ui::tile(ui, vec2(ui.available_width(), 40.0), 8.0, sel, |p, r| {
-                    p.text(r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, &d.name, FontId::proportional(14.0), ui::text());
-                    p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, kind_label(l, &d.kind), FontId::proportional(14.0), ui::text2());
-                });
-                if r.clicked() && !sel {
-                    pick = Some(d.index);
+            let laptop = self.laptop();
+            let keyboard = self.devices.iter().any(|d| d.kind.eq_ignore_ascii_case("keyboard"));
+            let label = |p: &Painter, r: Rect, name: &str, c: Color32| {
+                let mut job = egui::text::LayoutJob::simple(name.into(), FontId::proportional(12.0), c, r.width() - 16.0);
+                (job.wrap.max_rows, job.wrap.break_anywhere) = (1, true);
+                let g = p.layout_job(job);
+                p.galley(pos2(r.center().x - g.size().x / 2.0, r.bottom() - 26.0), g, c);
+            };
+            let n = self.devices.len() + usize::from(!keyboard);
+            let w = ((ui.available_width() - 8.0 * (n as f32 - 1.0)) / n as f32).floor().clamp(136.0, 208.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (d, key) in self.devices.iter().zip(&self.keys) {
+                    let sel = d.index == self.sel_dev;
+                    let light = self.rgb.device(key).map(|c| c.zones.iter().find_map(|z| z.own).unwrap_or(c.light));
+                    let r = ui::tile(ui, vec2(w, 112.0), 12.0, sel, |p, r| {
+                        device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), &d.kind, laptop, light, ui::text2());
+                        label(p, r, &d.name, if sel { ui::text() } else { ui::text2() });
+                    });
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, &d.name));
+                    if r.on_hover_text(format!("{}\n{}", d.name, kind_label(l, &d.kind))).clicked() && !sel {
+                        pick = Some(d.index);
+                    }
                 }
-            }
+                if !keyboard && !self.devices.is_empty() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_stroke(r, 12, Stroke::new(1.0, ui::w(20)), StrokeKind::Inside);
+                    device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), "keyboard", false, None, ui::w(60));
+                    label(p, r, tr(l, "Tastatur: nur per FN-Taste", "Keyboard: FN key only"), ui::text3());
+                    resp.on_hover_text(tr(l, "Prismglas findet keine Tastatur, die sich vom PC aus färben lässt.\nLeuchtet deine trotzdem, stellst du sie mit ihrer FN-Taste ein, die Kürzel stehen in ihrer Anleitung.", "Prismglas finds no keyboard that can be colored from the PC.\nIf yours lights up anyway, set it with its FN key, the shortcuts are in its manual."));
+                }
+            });
         });
         if let Some(i) = pick {
             if self.blink.is_some() {
@@ -317,7 +514,7 @@ impl App {
     }
 
     /// Effect, color, brightness, speed of what is selected. True on a change.
-    fn effect_cards(&self, ui: &mut Ui, s: &mut Light) -> bool {
+    fn effect_cards(&mut self, ui: &mut Ui, s: &mut Light) -> bool {
         let l = self.lang;
         let before = *s;
         card(ui, |ui| {
@@ -349,6 +546,22 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
+                row_label(ui, "");
+                if ui::pill_button(ui, tr(l, "Farbe vom Hintergrundbild", "Color from the wallpaper"), false, 0.0).clicked() {
+                    use prismglas_sys::picture;
+                    match picture::wallpaper().and_then(|p| picture::load(&p, 64)).and_then(|x| picture::main_color(&x.px)) {
+                        Some(c) => {
+                            s.color = c;
+                            if !s.kind.uses_color() {
+                                s.kind = Kind::Static;
+                            }
+                            self.rgb_err = None;
+                        }
+                        None => self.rgb_err = Some(tr(l, "Dein Hintergrundbild hat keine kräftige Farbe", "Your wallpaper has no strong color").into()),
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
                 row_label(ui, tr(l, "Helligkeit", "Brightness"));
                 ui::slider(ui, &mut s.brightness, SLIDER_W);
             });
@@ -367,15 +580,8 @@ impl App {
 }
 
 fn light_shape(r: Rect, k: Kind, color: [u8; 3]) -> egui::Shape {
-    let c = rgb(color);
-    let dark = Color32::from_rgb(14, 14, 20);
-    match k {
-        Kind::Off => ui::rrect_grad(r, 4.0, 2, |_, _| Color32::from_rgb(20, 20, 28)),
-        Kind::Static => ui::rrect_grad(r, 4.0, 2, |_, _| c),
-        Kind::Breathing => ui::rrect_grad(r, 4.0, 3, |u, _| dark.lerp_to_gamma(c, 1.0 - (u * 2.0 - 1.0).abs())),
-        Kind::Cycle => ui::rrect_grad(r, 4.0, 4, |u, _| hue(u)),
-        Kind::Rainbow => ui::rrect_grad(r, 4.0, 13, |u, _| hue(u)),
-    }
+    let x = Light { kind: k, color, ..Light::default() };
+    ui::rrect_grad(r, 4.0, 13, |u, _| lit_at(x, u))
 }
 
 /// Effect tile: radius 12, padding 8, so the preview strip gets 4. The strip shows the effect as it looks on the LEDs.

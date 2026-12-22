@@ -15,7 +15,7 @@ const TABLE: &[(&str, &str)] = &[
     ("armourycrate.service.exe", "Armoury Crate"),
 ];
 
-fn names() -> Vec<String> {
+pub(crate) fn names() -> Vec<String> {
     let mut v = Vec::new();
     // SAFETY: snapshot handle is closed below; `e` is initialised with its size as the API requires.
     unsafe {

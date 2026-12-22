@@ -8,6 +8,8 @@ function Invoke-Cargo { & cargo @args; if ($LASTEXITCODE) { throw "cargo $args f
 
 Push-Location $repo
 try {
+    # The finished programs would carry the folder names of this PC.
+    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
     Invoke-Cargo build --release
     $rel = "$repo\target\release"; $pay = "$repo\target\payload"; $bat = "$pay\WirelessBattery"
     if (Test-Path $pay) { Remove-Item $pay -Recurse -Force }

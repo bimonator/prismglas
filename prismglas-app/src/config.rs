@@ -523,6 +523,8 @@ pub fn save_rgb(path: &Path, s: &RgbState) -> std::io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Widget {
     Profiles,
+    Games,
+    Learn,
     Temp,
     Cpu,
     Memory,
@@ -537,13 +539,15 @@ pub enum Widget {
 }
 
 impl Widget {
-    pub const ALL: [Widget; 12] = [Widget::Profiles, Widget::Temp, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Space, Widget::Fans, Widget::Network, Widget::Programs, Widget::Disks, Widget::Batteries, Widget::Pc];
+    pub const ALL: [Widget; 14] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Temp, Widget::Space, Widget::Fans, Widget::Network, Widget::Programs, Widget::Disks, Widget::Batteries, Widget::Pc];
     /// Shown until the user picks: without the three that are for the curious.
-    pub const DEFAULT: [Widget; 9] = [Widget::Profiles, Widget::Temp, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Space, Widget::Disks, Widget::Batteries, Widget::Pc];
+    pub const DEFAULT: [Widget; 12] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Temp, Widget::Space, Widget::Network, Widget::Disks, Widget::Batteries, Widget::Pc];
 
     pub fn key(self) -> &'static str {
         match self {
             Widget::Profiles => "profiles",
+            Widget::Games => "games",
+            Widget::Learn => "learn",
             Widget::Temp => "temp",
             Widget::Cpu => "cpu",
             Widget::Memory => "memory",
@@ -566,6 +570,14 @@ pub struct Prefs {
     /// Look for a new version when the app opens.
     pub updates: bool,
     pub light: bool,
+    /// The lights stay on while the PC is off or asleep. The starter (`glasleiste`) reads this line too.
+    pub keep_lights: bool,
+    /// The user wants the starter at login. Off = Home does not remind again.
+    pub autostart: bool,
+    /// The last search found nothing to light: no Lighting tab.
+    pub no_lights: bool,
+    /// Version whose news were shown last, empty on the first start.
+    pub seen: String,
     /// Control center tiles that are on, top to bottom.
     pub widgets: Vec<Widget>,
 }
@@ -586,13 +598,17 @@ impl Prefs {
                 out
             },
         );
-        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), widgets }
+        let seen = t.lines().find_map(|l| l.trim().strip_prefix("seen=")).unwrap_or_default().to_string();
+        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), keep_lights: has("lights_when_off=on"), autostart: !has("autostart=off"), no_lights: has("lights=none"), seen, widgets }
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let widgets: Vec<&str> = self.widgets.iter().map(|w| w.key()).collect();
         let (lang, updates) = (if self.german { "de" } else { "en" }, if self.updates { "on" } else { "off" });
         let theme = if self.light { "light" } else { "dark" };
-        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nwidgets={}\n", widgets.join(",")))
+        let keep = if self.keep_lights { "on" } else { "off" };
+        let autostart = if self.autostart { "on" } else { "off" };
+        let lights = if self.no_lights { "none" } else { "on" };
+        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nlights_when_off={keep}\nautostart={autostart}\nlights={lights}\nseen={}\nwidgets={}\n", self.seen, widgets.join(",")))
     }
 }
 
@@ -719,8 +735,8 @@ mod tests {
     #[test]
     fn prefs_default_to_english() {
         let p = tmp("prefs");
-        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, widgets: Widget::DEFAULT.to_vec() });
-        let g = Prefs { german: true, updates: false, light: true, widgets: vec![Widget::Network, Widget::Temp] };
+        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, keep_lights: false, autostart: true, no_lights: false, seen: String::new(), widgets: Widget::DEFAULT.to_vec() });
+        let g = Prefs { german: true, updates: false, light: true, keep_lights: true, autostart: false, no_lights: true, seen: "0.5.0".into(), widgets: vec![Widget::Network, Widget::Temp] };
         g.save(&p).unwrap();
         assert_eq!(Prefs::load(&p), g);
     }

@@ -235,7 +235,7 @@ const FLASH: &[&str] = &["Flashing", "Blinking", "Breathing"];
 fn run(c: &mut Client, id: u32, mut ctrl: Controller, base @ (be, bb): (Effect, u8), sizes: &[(String, u32)], own: &[(usize, Effect, u8)], identify: bool) -> Result<(), RgbError> {
     let mut resized = false;
     for (i, z) in ctrl.zones.iter().enumerate() {
-        let want = sizes.iter().find(|(n, _)| *n == z.name).map(|(_, n)| (*n).clamp(z.leds_min, z.leds_max));
+        let want = sizes.iter().find(|(n, _)| *n == z.name).map(|(_, n)| (*n).max(z.leds_min).min(z.leds_max));
         if let Some(n) = want.filter(|&n| z.leds_min != z.leds_max && n != z.leds_count) {
             c.send(id, PKT_RESIZE_ZONE, &resize_zone_payload(i as u32, n))?;
             resized = true;

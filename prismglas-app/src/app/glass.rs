@@ -90,14 +90,35 @@ const NIGHT: Color32 = Color32::from_rgb(30, 34, 62);
 
 /// Small desktop in which `area` (and the taskbar) look like `g` says.
 fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
-    let k = rect.width() / 160.0;
+    desktop(p, rect, 160.0, &[(area, 0.0)], g);
+}
+
+/// Big desktop with every window at once: units wide and high, and how far each window moves from its place in the small one.
+const MAP: egui::Vec2 = vec2(476.0, 106.0);
+const WINDOWS: [(Area, f32); 4] = [(Area::Explorer, -10.0), (Area::Settings, 118.0), (Area::Start, 224.0), (Area::Search, 326.0)];
+
+/// Place of a window in units, `h` = height of the desktop.
+fn window(area: Area, h: f32) -> Rect {
+    let (x, w) = match area {
+        Area::Start => (42.0, 76.0),
+        Area::Search => (24.0, 112.0),
+        _ => (20.0, 120.0),
+    };
+    Rect::from_min_size(pos2(x, h - 80.0), vec2(w, 60.0))
+}
+
+fn desktop(p: &Painter, rect: Rect, wide: f32, windows: &[(Area, f32)], g: &Glass) {
+    let k = rect.width() / wide;
     let h = rect.height() / k;
-    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(rect.min + vec2(x, y) * k, vec2(w, h) * k);
+    let dx = std::cell::Cell::new((wide - 160.0) / 2.0);
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(rect.min + vec2(x + dx.get(), y) * k, vec2(w, h) * k);
+    let big = if wide > 160.0 { 1.6 } else { 1.0 };
     let p = &p.with_clip_rect(rect.intersect(p.clip_rect()));
     let blob = |p: &Painter, soft: bool| {
         p.rect_filled(rect, 0, NIGHT);
         for (x, y, r, c) in BLOBS {
-            let c0 = rect.min + vec2(x, y * h / 100.0) * k;
+            let c0 = rect.min + vec2(x * wide / 160.0, y * h / 100.0) * k;
+            let r = r * big;
             if soft {
                 for i in 0..10 {
                     p.circle_filled(c0, r * k * (1.45 - 0.1 * i as f32), Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 34));
@@ -122,12 +143,14 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
         p.rect_stroke(r, if l.mode == Mode::Default { 3.0 * k } else { 0.0 }, Stroke::new(1.0, Color32::from_white_alpha(60)), StrokeKind::Inside);
     };
     let bit = |x: f32, y: f32, w: f32, h: f32, a: u8| _ = p.rect_filled(at(x, y, w, h), 1.5 * k, Color32::from_white_alpha(a));
-    surface(at(0.0, h - 14.0, 160.0, 14.0), &g.taskbar, true);
+    surface(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 14.0 * k), rect.max), &g.taskbar, true);
     for i in 0..5 {
         bit(54.0 + 11.0 * i as f32, h - 10.5, 7.0, 7.0, 210);
     }
     let top = h - 20.0 - 60.0;
-    match area {
+    for (area, x) in windows {
+        dx.set(*x);
+        match area {
         Area::Taskbar => {}
         Area::Start => {
             surface(at(42.0, top, 76.0, 60.0), &g.start, true);
@@ -171,7 +194,38 @@ fn scene(p: &Painter, rect: Rect, area: Area, g: &Glass) {
                 bit(x, y + 12.0, 13.0, 2.0, 170);
             }
         }
+        }
     }
+}
+
+/// The big desktop: every part carries its name and can be clicked.
+fn map(ui: &mut Ui, l: Lang, sel: Area, g: &Glass) -> Option<Area> {
+    let w = ui.available_width();
+    let k = w / MAP.x;
+    let (rect, base) = ui.allocate_exact_size(vec2(w, MAP.y * k), Sense::hover());
+    let p = ui.painter().clone();
+    desktop(&p, rect, MAP.x, &WINDOWS, g);
+    let mut hit = None;
+    let bar = Rect::from_min_max(pos2(0.0, MAP.y - 14.0), pos2(MAP.x, MAP.y));
+    for (a, r) in WINDOWS.iter().map(|(a, x)| (*a, window(*a, MAP.y).translate(vec2(*x, 0.0)))).chain([(Area::Taskbar, bar)]) {
+        let r = Rect::from_min_max(rect.min + r.min.to_vec2() * k, rect.min + r.max.to_vec2() * k);
+        let resp = ui.interact(r, base.id.with(a as u8), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel == a, a.name(l)));
+        let on = sel == a || sel == Area::All;
+        if on || resp.hovered() || resp.has_focus() {
+            p.rect_stroke(r, 4, Stroke::new(if on { 2.5 } else { 1.5 }, if on { ui::ACCENT } else { Color32::WHITE }), StrokeKind::Outside);
+        }
+        let font = FontId::new(14.0, FontFamily::Name(ui::SEMIBOLD.into()));
+        if a == Area::Taskbar {
+            p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, a.name(l), font, Color32::WHITE);
+        } else {
+            p.text(r.center_top() - vec2(0.0, 14.0), Align2::CENTER_CENTER, a.name(l), font, Color32::WHITE);
+        }
+        if resp.clicked() {
+            hit = Some(a);
+        }
+    }
+    hit
 }
 
 /// Picture with a word below it.
@@ -191,13 +245,17 @@ impl App {
         let old = self.glass;
         let gap = 8.0;
         let cell = |ui: &Ui, n: f32| ((ui.available_width() - (n - 1.0) * gap) / n).floor();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            let w = cell(ui, 6.0);
-            for a in Area::ALL {
-                if picture(ui, vec2(w, (w - 16.0) * 0.62 + 40.0), self.area == a, a.name(l), a, &old).clicked() {
-                    self.area = a;
-                }
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(l, "Was soll anders aussehen?", "What should look different?"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui::pill_button(ui, tr(l, "Alles auf einmal", "Everything at once"), self.area == Area::All, 0.0).clicked() {
+                        self.area = Area::All;
+                    }
+                });
+            });
+            if let Some(a) = map(ui, l, self.area, &old) {
+                self.area = a;
             }
         });
         ui.add_space(4.0);
@@ -210,7 +268,7 @@ impl App {
             let cur = area.current(g);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                let w = cell(ui, 3.0);
+                let w = cell(ui, 3.0).min(400.0);
                 for look in area.looks() {
                     let label = match look {
                         Look::Original => tr(l, "Original", "Original"),

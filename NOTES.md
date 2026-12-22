@@ -212,7 +212,9 @@ user-writable folder. State in `%ProgramData%\Prismglas` (`fans.json`, `original
 - The version decides about the "update" button: raise the versions of app, fansvc and setup together.
 
 ## Setup (`prismglas-setup`, own workspace; `scripts/build-setup.ps1`)
-One exe with all files embedded. Files in use (DLL in Explorer) are renamed to `*.oldN`, then Explorer and the hosts are restarted. Starts `glasleiste run` directly
+One exe with all files embedded. It starts itself again elevated for the programs in `%ProgramFiles%\Prismglas App` (`/files`, `/remove-files`), since parts of them
+(fan service setup, driver installation) run elevated later; registry, shortcut, battery widget and autostart stay unelevated. Until 0.4.1 the programs were in
+`%LOCALAPPDATA%\glasleiste\bin`, the update moves them. Files in use (DLL in Explorer) are renamed to `*.oldN`, then Explorer and the hosts are restarted. Starts `glasleiste run` directly
 with no window: `conhost --headless` ends at once when started from a window program without standard handles. Update tested live; a first install on a
 clean PC and `/uninstall` are not tested.
 

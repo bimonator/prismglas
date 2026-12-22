@@ -111,11 +111,14 @@ pub fn fetch(r: &Release, dir: &Path, f: &Path) -> bool {
 
 /// The path travels as an environment variable, never as script text.
 fn signed_by_nvidia(f: &Path) -> bool {
-    const SCRIPT: &str = "$s = Get-AuthenticodeSignature -LiteralPath $env:PRISMGLAS_FILE; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|, )O=NVIDIA Corporation(,|$)') { exit 0 }; exit 1";
+    // Loaded by full path: this may run elevated, and the user's own module folder would come first.
+    const SCRIPT: &str = "Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop; $s = Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:PRISMGLAS_FILE; if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|, )O=NVIDIA Corporation(,|$)') { exit 0 }; exit 1";
     Command::new(system_tool("WindowsPowerShell\\v1.0\\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        // Elevated, .NET would load whatever a program of the user put into its environment (COR_PROFILER), PowerShell its modules.
+        .env_clear()
+        .env("SystemRoot", system_tool("").ancestors().nth(1).unwrap_or(Path::new(r"C:\Windows")))
         .env("PRISMGLAS_FILE", f)
-        .env_remove("PSModulePath") // started from PowerShell 7 it would load the wrong modules
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .is_ok_and(|s| s.success())

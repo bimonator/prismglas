@@ -1,6 +1,6 @@
 //! Look of the app: Windows 11 acrylic window, iOS 26 feel, calm graphite chrome with one blue accent.
 //! Design rules after unslop by Damir Sokolovsky (CC BY 4.0): 4 px grid, one neutral ramp, three text roles,
-//! hairlines instead of glows, nested radii, one ease-out curve (<= 200 ms, only on state changes, nothing loops).
+//! hairlines instead of glows, nested radii, one ease-out curve (<= 200 ms, only on state changes). Nothing loops except the skeleton while something loads.
 //! Everything is painted by hand on a semi-transparent window; egui repaints only while an animation runs.
 
 use eframe::egui::{
@@ -570,27 +570,43 @@ pub enum Icon {
     Board,
     Disk,
     Battery,
+    Bug,
+    Gauge,
+    Ram,
+    Broom,
+    Power,
+    Shield,
+    Globe,
+    Fan,
+    Bulb,
+    Game,
+    Book,
 }
 
 pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-    let (p, s) = (ui.painter(), Stroke::new(1.5, c));
-    let at = |x: f32, y: f32| rect.min + vec2(x, y);
+    icon_at(ui.painter(), rect.min, 1.0, i, c);
+}
+
+/// The same with its top left corner at `min`, `k` times as big (24 px).
+pub fn icon_at(p: &Painter, min: egui::Pos2, k: f32, i: Icon, c: Color32) {
+    let s = Stroke::new(1.5, c);
+    let at = |x: f32, y: f32| min + vec2(x, y) * k;
     let line = |v: &[(f32, f32)]| _ = p.add(Shape::line(v.iter().map(|q| at(q.0, q.1)).collect(), s));
-    let frame = |x: f32, y: f32, w: f32, h: f32, r: f32| _ = p.rect_stroke(Rect::from_min_size(at(x, y), vec2(w, h)), r, s, StrokeKind::Middle);
+    let frame = |x: f32, y: f32, w: f32, h: f32, r: f32| _ = p.rect_stroke(Rect::from_min_size(at(x, y), vec2(w, h) * k), r * k, s, StrokeKind::Middle);
     let arc = |x: f32, y: f32, r: f32, a: f32, b: f32| {
         let v: Vec<(f32, f32)> = (0..=12).map(|k| (a + (b - a) * k as f32 / 12.0).to_radians()).map(|t| (x + r * t.cos(), y + r * t.sin())).collect();
         line(&v);
     };
     match i {
         Icon::Check => {
-            p.circle_stroke(at(12.0, 12.0), 9.0, s);
+            p.circle_stroke(at(12.0, 12.0), 9.0 * k, s);
             line(&[(8.0, 12.5), (11.0, 15.5), (16.0, 9.5)]);
         }
         Icon::Warn => {
-            p.circle_stroke(at(12.0, 12.0), 9.0, s);
+            p.circle_stroke(at(12.0, 12.0), 9.0 * k, s);
             line(&[(12.0, 7.5), (12.0, 13.0)]);
-            p.circle_filled(at(12.0, 16.0), 1.0, c);
+            p.circle_filled(at(12.0, 16.0), 1.0 * k, c);
         }
         Icon::Download => {
             line(&[(12.0, 4.0), (12.0, 15.0)]);
@@ -611,7 +627,7 @@ pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
             for r in [4.5, 8.5, 12.5] {
                 arc(12.0, 18.5, r, -135.0, -45.0);
             }
-            p.circle_filled(at(12.0, 18.5), 1.5, c);
+            p.circle_filled(at(12.0, 18.5), 1.5 * k, c);
         }
         Icon::Chip => {
             frame(6.5, 6.5, 11.0, 11.0, 2.0);
@@ -632,21 +648,172 @@ pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
         Icon::Disk => {
             frame(3.0, 7.0, 18.0, 10.0, 2.0);
             line(&[(6.5, 12.0), (12.0, 12.0)]);
-            p.circle_filled(at(17.0, 12.0), 1.25, c);
+            p.circle_filled(at(17.0, 12.0), 1.25 * k, c);
         }
         Icon::Battery => {
             frame(3.0, 7.5, 15.5, 9.0, 2.0);
             line(&[(21.0, 10.5), (21.0, 13.5)]);
             p.rect_filled(Rect::from_min_size(at(5.5, 10.0), vec2(7.0, 4.0)), 1, c);
         }
+        Icon::Bug => {
+            frame(7.5, 8.0, 9.0, 12.0, 4.5);
+            line(&[(12.0, 11.0), (12.0, 20.0)]);
+            line(&[(7.5, 11.0), (16.5, 11.0)]);
+            for (y, d) in [(10.5, -2.5), (14.0, 0.0), (17.0, 2.5)] {
+                line(&[(7.5, y), (3.5, y + d)]);
+                line(&[(16.5, y), (20.5, y + d)]);
+            }
+            line(&[(9.5, 8.0), (7.5, 4.0)]);
+            line(&[(14.5, 8.0), (16.5, 4.0)]);
+        }
+        Icon::Gauge => {
+            arc(12.0, 14.0, 9.0, -200.0, 20.0);
+            line(&[(12.0, 14.0), (16.0, 9.5)]);
+            p.circle_filled(at(12.0, 14.0), 1.5 * k, c);
+        }
+        Icon::Ram => {
+            frame(2.5, 7.0, 19.0, 9.0, 1.5);
+            for x in [5.5, 10.5, 15.5] {
+                frame(x, 9.5, 3.0, 3.5, 0.5);
+            }
+            for x in [5.0, 8.5, 15.5, 19.0] {
+                line(&[(x, 16.0), (x, 18.5)]);
+            }
+        }
+        Icon::Broom => {
+            line(&[(19.0, 3.5), (12.5, 11.0)]);
+            line(&[(9.5, 9.5), (15.0, 14.0), (12.0, 20.5), (4.0, 15.5), (9.5, 9.5)]);
+            line(&[(8.0, 18.0), (10.0, 14.5)]);
+        }
+        Icon::Power => {
+            line(&[(12.0, 3.0), (12.0, 11.5)]);
+            arc(12.0, 13.0, 8.0, -52.0, 232.0);
+        }
+        Icon::Shield => {
+            line(&[(12.0, 3.0), (19.0, 5.5), (19.0, 11.5), (16.5, 17.0), (12.0, 21.0), (7.5, 17.0), (5.0, 11.5), (5.0, 5.5), (12.0, 3.0)]);
+            line(&[(9.0, 12.0), (11.3, 14.3), (15.2, 9.5)]);
+        }
+        Icon::Globe => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * k, s);
+            line(&[(3.0, 12.0), (21.0, 12.0)]);
+            p.add(Shape::ellipse_stroke(at(12.0, 12.0), vec2(4.0, 9.0), s));
+        }
+        Icon::Fan => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * k, s);
+            p.circle_filled(at(12.0, 12.0), 1.75 * k, c);
+            for k in 0..4 {
+                let a = 90.0 * k as f32;
+                let (sn, cs) = a.to_radians().sin_cos();
+                arc(12.0 + 3.5 * cs, 12.0 + 3.5 * sn, 3.5, a - 180.0, a - 20.0);
+            }
+        }
+        Icon::Bulb => {
+            arc(12.0, 9.5, 6.0, 125.0, 415.0);
+            line(&[(8.6, 14.5), (9.5, 17.5), (14.5, 17.5), (15.4, 14.5)]);
+            line(&[(10.0, 20.5), (14.0, 20.5)]);
+        }
+        Icon::Game => {
+            frame(2.5, 7.0, 19.0, 11.0, 5.5);
+            line(&[(8.0, 10.2), (8.0, 14.8)]);
+            line(&[(5.7, 12.5), (10.3, 12.5)]);
+            p.circle_filled(at(15.0, 14.0), 1.25 * k, c);
+            p.circle_filled(at(17.5, 11.2), 1.25 * k, c);
+        }
+        Icon::Book => {
+            line(&[(12.0, 6.5), (9.0, 4.5), (3.0, 4.5), (3.0, 18.0), (9.0, 18.0), (12.0, 20.0), (15.0, 18.0), (21.0, 18.0), (21.0, 4.5), (15.0, 4.5), (12.0, 6.5), (12.0, 20.0)]);
+        }
     }
 }
 
 /// Thin horizontal bar, `v` 0..=1; `bad` = needs attention.
 pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    let v = ui.ctx().animate_value_with_time(resp.id, v.clamp(0.0, 1.0), 0.3);
     ui.painter().rect_filled(r, 2, w(28));
-    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v.clamp(0.0, 1.0), r.height())), 2, if bad { err() } else { ACCENT });
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v, r.height())), 2, if bad { err() } else { ACCENT });
+}
+
+/// Parts of a whole side by side, 2 px apart; hovering a part names it.
+pub fn stack(ui: &mut Ui, total: u64, parts: &[(u64, Color32, String)]) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    ui.painter().rect_filled(r, 4, w(20));
+    let mut x = r.left();
+    let mut hit = None;
+    for (n, c, name) in parts {
+        let wide = r.width() * (*n as f64 / total.max(1) as f64) as f32;
+        if wide >= 1.0 {
+            let part = Rect::from_min_size(pos2(x, r.top()), vec2((wide - 2.0).max(1.0), r.height()));
+            ui.painter().rect_filled(part, 4.0f32.min(part.width() / 2.0), *c);
+            if resp.hover_pos().is_some_and(|p| p.x >= x && p.x < x + wide) {
+                hit = Some(name);
+            }
+            x += wide;
+        }
+    }
+    if let Some(n) = hit {
+        resp.on_hover_text_at_pointer(n);
+    }
+}
+
+/// Place holder while something loads: a lighter band runs across all of them together.
+pub fn skeleton(ui: &mut Ui, size: egui::Vec2, rad: f32) {
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let win = ui.ctx().content_rect();
+    let x = win.left() - 160.0 + (win.width() + 320.0) * (ui.input(|i| i.time) / 1.5).fract() as f32;
+    ui.painter().add(rrect_grad(r, rad, 24, |u, _| w(16 + (22.0 * (1.0 - (r.left() + r.width() * u - x).abs() / 160.0).max(0.0)) as u8)));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+/// A card that is still loading: a title and `n` lines.
+pub fn skeleton_card(ui: &mut Ui, n: usize) {
+    card(ui, |ui| {
+        let w = ui.available_width();
+        skeleton(ui, vec2(w * 0.3, 16.0), 4.0);
+        for k in 0..n {
+            skeleton(ui, vec2(w * [1.0, 0.86, 0.94][k % 3], 12.0), 4.0);
+        }
+    });
+}
+
+/// Open ring from bottom left to bottom right, `v` 0..=1 of it filled.
+pub fn ring(p: &Painter, c: egui::Pos2, r: f32, v: f32, col: Color32) {
+    let arc = |to: f32, col| {
+        let v: Vec<_> = (0..=40).map(|k| (135.0 + 270.0 * to * k as f32 / 40.0).to_radians()).map(|a| c + r * vec2(a.cos(), a.sin())).collect();
+        p.add(Shape::line(v, Stroke::new(6.0, col)));
+    };
+    arc(1.0, w(28));
+    if v > 0.0 {
+        arc(v.min(1.0), col);
+    }
+}
+
+/// `n` cards below each other, in a wide window in two columns (the next one goes into the shorter column).
+pub fn flow(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    if n < 2 || ui.available_width() < 1100.0 {
+        for i in 0..n {
+            add(ui, i);
+            ui.add_space(4.0);
+        }
+        return;
+    }
+    ui.columns(2, |c| {
+        for i in 0..n {
+            let k = usize::from(c[1].min_rect().bottom() + 8.0 < c[0].min_rect().bottom());
+            add(&mut c[k], i);
+            c[k].add_space(4.0);
+        }
+    });
+}
+
+/// Question or explanation above everything else. true = closed with Esc or a click beside it.
+pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(16.0).inner_margin(24.0).stroke(Stroke::new(1.0, w(24)));
+    let m = egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
+        ui.set_width(width);
+        enter(ui, "in", 1, add)
+    });
+    let close = m.should_close();
+    (m.inner, close)
 }
 
 /// Line of the last `span` seconds, newest at the right. `pts` = (seconds ago, value), `range` = scale bottom and top.

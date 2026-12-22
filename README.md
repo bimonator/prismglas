@@ -18,14 +18,16 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 - **Lighting** for your motherboard and other devices OpenRGB supports
 - **Fans**: quiet, normal, full power or your own curve, smooth or in steps, following the processor or the warmer graphics card
 - **Drivers**: NVIDIA and Windows Update with one click
-- **Home**: your own tiles for temperatures, load, memory, free space, SSD health, batteries and more
+- **Home**: your own tiles for temperatures, load, what fills your drives (with one-click cleanup), network, SSD health and batteries
+- **Games**: start a Steam game with its own light color and full cooling
+- **More from your PC**: short tasks the app checks itself, explained in plain words
 - **Profiles** (gaming, work, night) switch fans, lights and glass in one click, in a dark or light app
 
 ![Prismglas, Lighting tab](docs/img/lighting.png)
 
 ## Install
 
-1. Download `Prismglas-Setup.exe` from the [latest release](https://github.com/bimonator/prismglas/releases/latest) and run it.
+1. Download `Prismglas-Setup.exe` from the [latest release](https://github.com/bimonator/prismglas/releases/latest) and run it. Windows asks for administrator rights once.
 2. If Windows says "protected your PC" (the file is not signed): **More info**, then **Run anyway**.
 3. Open **Prismglas** from the Start menu. Updates show up inside the app.
 
@@ -36,6 +38,7 @@ Remove it under Settings, Apps. Set everything back to stock Windows with **Orig
 
 - Fan control needs a motherboard with an ITE chip (tested: IT8689E) and the free driver [PawnIO](https://pawnio.eu).
 - Not every mouse, keyboard or headset lets other programs control its light.
+- What goes out: a look for updates and drivers, downloads you start, and a ping to 1.1.1.1 for the answer time on the Home tab. No account, no statistics.
 - File Explorer only gets glass in the tab and address bar.
 - SSD health works for NVMe drives.
 - A Windows update can change the shell, then the glass needs an update of Prismglas.
@@ -60,4 +63,4 @@ Rust with the `x86_64-pc-windows-gnu` toolchain (MinGW). Run `scripts\get-pawnio
 
 [OpenRGB](https://openrgb.org) (GPL-2.0, separate program, downloaded on request) · battery readout: fork of [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0, source and licence are in the setup) with [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0) · [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1) · glass idea from TranslucentTB, no code copied · [egui](https://github.com/emilk/egui) · design rules after [unslop](https://heydamir.design/unslop) by Damir Sokolovsky (CC BY 4.0).
 
-Private project, for your own PC.
+Made for my own PC and shared as is, without warranty.

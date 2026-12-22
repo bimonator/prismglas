@@ -118,6 +118,12 @@ fn add_or_retry(hwnd: HWND) {
     }
 }
 
+fn lights_off() {
+    if crate::lights::wanted() {
+        crate::lights::off();
+    }
+}
+
 fn open_settings() {
     let Ok(exe) = std::env::current_exe() else { return };
     // prismglas.exe if installed next to us, else the old small settings app.
@@ -175,6 +181,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             _ => {}
         },
         WM_TIMER => add_or_retry(hwnd),
+        // The session really ends (wParam 0 = someone cancelled it), or the PC goes to sleep.
+        WM_ENDSESSION if wp.0 != 0 => lights_off(),
+        WM_POWERBROADCAST => {
+            match wp.0 as u32 {
+                PBT_APMSUSPEND => lights_off(),
+                PBT_APMRESUMEAUTOMATIC if crate::lights::wanted() => crate::apply_rgb(),
+                _ => {}
+            }
+            return LRESULT(1);
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)

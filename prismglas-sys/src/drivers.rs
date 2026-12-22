@@ -59,7 +59,7 @@ pub enum Done {
 
 // ---- registry ----
 
-fn reg_str(root: HKEY, path: &str, name: &str) -> Option<String> {
+pub(crate) fn reg_str(root: HKEY, path: &str, name: &str) -> Option<String> {
     let p: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let n: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut bytes = 0u32;
@@ -346,6 +346,25 @@ pub fn support_url(b: &Board) -> String {
     }
 }
 
+/// Where a driver comes from: (whose site, address). Everything without a page of its own is on the board maker's.
+pub fn source(d: &Driver, b: &Board) -> (String, String) {
+    let maker = d.maker.to_ascii_lowercase();
+    let (site, url) = match d.class {
+        _ if maker.contains("nvidia") => ("nvidia.com", "https://www.nvidia.com/en-us/drivers/"),
+        Class::Chipset if maker.contains("intel") => ("intel.com", "https://www.intel.com/content/www/us/en/download/19347/chipset-inf-utility.html"),
+        _ if maker.contains("intel") => ("intel.com", "https://www.intel.com/content/www/us/en/download-center/home.html"),
+        _ if maker.starts_with("amd") || maker.contains("advanced micro") => ("amd.com", "https://www.amd.com/en/support/download/drivers.html"),
+        Class::Network if maker.contains("realtek") => ("realtek.com", "https://www.realtek.com/Download/List?cate_id=584"),
+        _ if maker.contains("logitech") => ("logitech.com", "https://support.logi.com/"),
+        _ if maker.contains("wireguard") => ("wireguard.com", "https://www.wireguard.com/install/"),
+        _ => {
+            let url = support_url(b);
+            return (url.trim_start_matches("https://www.").split('/').next().unwrap_or_default().into(), url);
+        }
+    };
+    (site.into(), url.into())
+}
+
 pub fn gpu_url(name: &str) -> Option<&'static str> {
     let n = name.to_ascii_lowercase();
     if n.contains("nvidia") || n.contains("geforce") {
@@ -409,5 +428,14 @@ mod tests {
         assert_eq!(fail(0x80072EE7u32 as i32), Fail::Offline);
         assert_eq!(fail(0x80070422u32 as i32), Fail::Blocked);
         assert_eq!(fail(5), Fail::Other(5));
+    }
+
+    #[test]
+    fn every_driver_has_a_site() {
+        let b = Board { maker: "Gigabyte Technology Co., Ltd.".into(), model: "B760 GAMING X".into(), bios: String::new(), bios_date: String::new() };
+        let d = |class, maker: &str| Driver { class, name: String::new(), maker: maker.into(), version: String::new(), date: String::new() };
+        let site = |class, maker| source(&d(class, maker), &b).0;
+        assert_eq!([site(Class::Chipset, "INTEL"), site(Class::Chipset, "AMD"), site(Class::Audio, "NVIDIA Corporation"), site(Class::Network, "Realtek")], ["intel.com", "amd.com", "nvidia.com", "realtek.com"]);
+        assert_eq!(site(Class::Audio, "Realtek Semiconductor Corp."), "gigabyte.com", "board makers tune the sound driver");
     }
 }

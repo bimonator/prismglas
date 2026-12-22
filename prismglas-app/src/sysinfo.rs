@@ -1,11 +1,12 @@
 //! Overview tab, non-UI part: what the PC tells about itself, read on background threads.
 
 use crate::lightsetup::{system_tool, CREATE_NO_WINDOW};
-use prismglas_sys::{disks, drivers, rivals, stats};
+use prismglas_sys::{board, disks, drivers, network, rivals, stats};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// One line of `battery.txt`, written by the battery widget.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,19 +36,21 @@ pub struct Gpu {
     /// Video memory in MB: used, installed.
     pub used: u32,
     pub total: u32,
+    /// Clock of the video memory in MHz, if the driver tells.
+    pub mem_mhz: Option<u32>,
 }
 
-/// One CSV line: name, temperature, load, memory used, memory total.
+/// One CSV line: name, temperature, load, memory used, memory total, memory clock.
 fn parse_gpu(text: &str) -> Option<Gpu> {
     let mut f = text.lines().next()?.split(',').map(str::trim);
     let name = f.next()?.to_string();
     let mut n = || f.next()?.parse::<f32>().ok().map(|v| v.round() as u32); // some drivers answer "43.61"
-    Some(Gpu { name, temp: n()?, load: n()?, used: n()?, total: n()? })
+    Some(Gpu { name, temp: n()?, load: n()?, used: n()?, total: n()?, mem_mhz: n() })
 }
 
 fn gpu() -> Option<Gpu> {
     let o = std::process::Command::new(system_tool("nvidia-smi.exe"))
-        .args(["--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
+        .args(["--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.mem", "--format=csv,noheader,nounits"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -63,11 +66,13 @@ pub struct Pc {
     pub ram_total: u64,
     pub uptime_min: u64,
     pub gpu: Option<Gpu>,
+    pub bios: board::Bios,
 }
 
 fn pc() -> Pc {
+    static BIOS: OnceLock<board::Bios> = OnceLock::new(); // does not change while the PC runs
     let (cpu, total, free, uptime_min) = drivers::machine();
-    Pc { cpu, board: drivers::board().model, ram_used: total.saturating_sub(free), ram_total: total, uptime_min, gpu: gpu() }
+    Pc { cpu, board: drivers::board().model, ram_used: total.saturating_sub(free), ram_total: total, uptime_min, gpu: gpu(), bios: BIOS.get_or_init(board::read).clone() }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -80,6 +85,7 @@ pub struct Snap {
     /// Since the reading before: processor load in percent, network bytes per second (down, up).
     pub load: u8,
     pub net: (u64, u64),
+    pub way: network::Net,
     /// (letter, free, size)
     pub drives: Vec<(char, u64, u64)>,
     /// Programs with the most memory in use.
@@ -101,6 +107,7 @@ impl SysWorker {
             let (mut snap, mut sent) = (Snap::default(), None);
             let (mut cpu, mut net) = (stats::cpu_times(), stats::net_bytes());
             let mut wait = Duration::from_millis(300); // a first load value right away
+            let mut last = Instant::now();
             for n in 0u64.. {
                 if n % 3 == 0 {
                     read(&battery, &mut snap);
@@ -110,9 +117,9 @@ impl SysWorker {
                 }
                 let (c, t) = (stats::cpu_times(), stats::net_bytes());
                 snap.load = load(cpu, c);
-                let per_s = |new: u64, old: u64| (new.saturating_sub(old) as f64 / wait.as_secs_f64()) as u64;
+                let per_s = |new: u64, old: u64| (new.saturating_sub(old) as f64 / last.elapsed().as_secs_f64()) as u64;
                 snap.net = (per_s(t.0, net.0), per_s(t.1, net.1));
-                (cpu, net, wait) = (c, t, TICK);
+                (cpu, net, wait, last) = (c, t, TICK, Instant::now());
                 if sent.as_ref() != Some(&snap) {
                     sent = Some(snap.clone());
                     if tx.send(snap.clone()).is_err() {
@@ -139,6 +146,7 @@ fn read(battery: &Path, s: &mut Snap) {
     s.rivals = rivals::running();
     s.drives = stats::drives();
     s.top = stats::top_memory(5);
+    s.way = network::read();
 }
 
 #[cfg(test)]
@@ -152,8 +160,9 @@ mod tests {
 
     #[test]
     fn gpu_line() {
-        let g = parse_gpu("NVIDIA GeForce RTX 4060, 40.61, 3, 812, 8188\n").unwrap();
-        assert_eq!((g.name.as_str(), g.temp, g.load, g.used, g.total), ("NVIDIA GeForce RTX 4060", 41, 3, 812, 8188));
+        let g = parse_gpu("NVIDIA GeForce RTX 4060, 40.61, 3, 812, 8188, 8501\n").unwrap();
+        assert_eq!((g.name.as_str(), g.temp, g.load, g.used, g.total, g.mem_mhz), ("NVIDIA GeForce RTX 4060", 41, 3, 812, 8188, Some(8501)));
+        assert_eq!(parse_gpu("X, 40, 3, 812, 8188, [N/A]").unwrap().mem_mhz, None);
         assert_eq!(parse_gpu("NVIDIA-SMI has failed"), None);
     }
 

@@ -55,8 +55,11 @@ fn class_icon(c: drivers::Class) -> ui::Icon {
     }
 }
 
-fn open_url(url: &str) {
-    let _ = std::process::Command::new("explorer").arg(url).spawn();
+/// Only for fixed addresses and ones whose variable parts are percent-encoded.
+pub(super) fn open_url(url: &str) {
+    use windows::core::{w, HSTRING, PCWSTR};
+    // SAFETY: both strings live until the call returns; no window, no parameters.
+    unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
 }
 
 /// Label above value, in five columns of equal width so that they line up between cards.
@@ -73,9 +76,31 @@ fn facts(ui: &mut Ui, items: &[(&str, String)]) {
 impl App {
     /// Above the control center, only when there is something to say.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
+        let l = self.lang;
         if matches!(update::get(&self.update), Update::Available(_) | Update::Installing) {
             self.update_card(ui);
             ui.add_space(4.0);
+        }
+        if self.want_start && !self.starts {
+            let (mut on, mut leave) = (false, false);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::Icon::Power, ui::err());
+                    ui.heading(tr(l, "Startet nicht mit Windows", "Does not start with Windows"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        on = ui::pill_button(ui, tr(l, "Einschalten", "Turn on"), true, 0.0).clicked();
+                        leave = ui::pill_button(ui, tr(l, "So lassen", "Leave it"), false, 0.0).clicked();
+                    });
+                });
+                ui.label(dim(tr(l, "Licht und Glas kommen sonst erst, wenn du Prismglas öffnest", "Lights and glass only come back once you open Prismglas")));
+            });
+            ui.add_space(4.0);
+            if on {
+                self.set_start(true);
+            } else if leave {
+                self.want_start = false;
+                self.save_prefs();
+            }
         }
         self.update_popup(ui.ctx());
         let d = driverjob::get(&self.driver_job);
@@ -106,7 +131,15 @@ impl App {
                 line(tr(l, "Grafikkarte", "Graphics card"), g.name.clone());
                 line(tr(l, "Grafikkarte jetzt", "Graphics card now"), format!("{} °C, {} % {}, {:.1} / {:.0} GB", g.temp, g.load, tr(l, "Last", "load"), f64::from(g.used) / 1024.0, f64::from(g.total) / 1024.0));
             }
+            if let Some(m) = pc.gpu.as_ref().and_then(|g| g.mem_mhz) {
+                line(tr(l, "Grafikspeicher-Takt", "Video memory clock"), format!("{m} MHz"));
+            }
             line(tr(l, "Arbeitsspeicher", "Memory"), format!("{} / {} GB {}", gib(pc.ram_used), gib(pc.ram_total), tr(l, "belegt", "in use")));
+            if let Some(r) = &pc.bios.ram {
+                // Slower than sold = the profile is off. JEDEC speed sticks have none, they simply are as fast as sold.
+                let xmp = if r.full_speed() { tr(l, "voller Takt", "full speed").to_string() } else { format!("{} {} MHz", tr(l, "XMP aus, möglich", "XMP off, possible"), r.rated) };
+                line(tr(l, "Speichertakt", "Memory speed"), format!("{} {} MHz, {xmp}", r.kind, r.now).trim_start().into());
+            }
             line("Mainboard", pc.board.clone());
             line(tr(l, "Läuft seit", "Running for"), up);
         });
@@ -204,23 +237,28 @@ impl App {
         }
         self.driver_job_card(ui);
         ui.add_space(4.0);
-        let (board, list) = self.drivers.get_or_insert_with(|| (drivers::board(), drivers::installed())).clone();
+        let ctx = ui.ctx().clone();
+        let Some((board, list)) = self.drivers.get(&ctx, || (drivers::board(), drivers::installed())) else {
+            return ui::skeleton_card(ui, 6);
+        };
+        // Chipsets come as several drivers of one name: each name once, the newest.
+        let mut list: Vec<_> = list.iter().collect();
+        list.sort_by(|a, b| (a.class as u8, &a.name, &b.date).cmp(&(b.class as u8, &b.name, &a.date)));
+        list.dedup_by(|b, a| a.name == b.name);
         card(ui, |ui| {
             ui.heading(tr(l, "Installiert", "Installed"));
-            for d in &list {
+            for d in list {
                 ui.horizontal(|ui| {
                     ui::icon(ui, class_icon(d.class), ui::text2());
                     ui.label(&d.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Intel dates its chipset drivers 1968 on purpose, so that they never look newer than others.
+                        let (site, url) = drivers::source(d, board);
+                        if ui::pill_button(ui, &site, false, 128.0).on_hover_text(tr(l, "Seite des Herstellers", "The maker's page")).clicked() {
+                            open_url(&url);
+                        }
                         let date = if d.date.as_str() < "1990" { String::new() } else { format!(", {}", d.date) };
                         ui.label(dim(&format!("{}{date}", d.version)));
-                        // AMD and Intel have no public list of their drivers: Windows Update brings them, the newest ones are on their site.
-                        if let Some(url) = drivers::gpu_url(&d.name).filter(|_| d.class == drivers::Class::Graphics && !d.name.starts_with("NVIDIA")) {
-                            if ui::pill_button(ui, tr(l, "Neuesten holen", "Get the latest"), false, 0.0).clicked() {
-                                open_url(url);
-                            }
-                        }
                     });
                 });
             }
@@ -233,7 +271,7 @@ impl App {
                 ui.label(dim(&format!("BIOS {}, {}", board.bios, board.bios_date)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui::pill_button(ui, tr(l, "Hersteller-Seite", "Maker's website"), false, 0.0).clicked() {
-                        open_url(&drivers::support_url(&board));
+                        open_url(&drivers::support_url(board));
                     }
                 });
             });
@@ -336,7 +374,7 @@ impl App {
             }
         });
         if matches!(d.step, Step::Done { .. }) {
-            self.drivers = None; // read the new versions
+            self.drivers.reset(); // read the new versions
         }
         let ctx = ui.ctx().clone();
         if search {
@@ -360,9 +398,7 @@ impl App {
             return;
         }
         let l = self.lang;
-        let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(16.0).inner_margin(24.0).stroke(Stroke::new(1.0, ui::w(24)));
-        let m = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
-            ui.set_width(360.0);
+        let ((go, later), closed) = ui::modal(ctx, "update", 360.0, |ui| {
             ui.heading(format!("Prismglas {} {}", r.version(), tr(l, "ist da", "is out")));
             ui.label(tr(l, "Deine Einstellungen bleiben", "Your settings stay"));
             ui.label(dim(tr(l, "Die Taskleiste verschwindet kurz, offene Ordner werden geschlossen", "The taskbar disappears briefly, open folders are closed")));
@@ -373,12 +409,11 @@ impl App {
             })
             .inner
         });
-        let (go, later) = m.inner;
         if go {
             let c = ctx.clone();
             update::install(&self.update, r, self.paths.logs.join("update"), move || c.request_repaint());
         }
-        self.update_later = go || later || m.should_close();
+        self.update_later = go || later || closed;
     }
 
     fn update_card(&mut self, ui: &mut Ui) {
@@ -398,7 +433,10 @@ impl App {
                         }
                     }
                     Update::Checking | Update::Installing => {}
-                    _ => check = ui::pill_button(ui, tr(l, "Nach Updates suchen", "Check for updates"), false, 0.0).clicked(),
+                    _ => {
+                        check = ui::pill_button(ui, tr(l, "Nach Updates suchen", "Check for updates"), false, 0.0).clicked();
+                        self.news |= ui::pill_button(ui, tr(l, "Was ist neu?", "What's new?"), false, 0.0).clicked();
+                    }
                 });
             });
             let t = match &st {
@@ -426,6 +464,7 @@ impl App {
         self.update_card(ui);
         ui.add_space(4.0);
         let before = (self.lang, self.updates);
+        let mut start = self.starts;
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(tr(l, "Sprache", "Language"));
@@ -439,6 +478,32 @@ impl App {
         if (self.lang, self.updates) != before {
             self.save_prefs();
         }
+        ui.add_space(4.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui::icon(ui, ui::Icon::Power, ui::text2());
+                ui.label(tr(l, "Mit Windows starten", "Start with Windows")).on_hover_text(tr(l, "Licht, Glas und Akkuanzeige sind dann von selbst da", "Lights, glass and the battery display are then there by themselves"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui::toggle(ui, &mut start));
+            });
+            if self.no_lights {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, ui::Icon::Bulb, ui::text2());
+                    ui.label(tr(l, "Keine Geräte mit Licht gefunden", "No devices with lights found"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui::pill_button(ui, tr(l, "Erneut suchen", "Look again"), false, 0.0).clicked() {
+                            self.tab = Tab::Licht;
+                        }
+                    });
+                });
+            } else {
+                self.off_row(ui);
+            }
+        });
+        if start != self.starts {
+            self.set_start(start);
+        }
+        ui.add_space(4.0);
+        self.report_card(ui);
         ui.add_space(4.0);
         card(ui, |ui| {
             ui.horizontal(|ui| {

@@ -3,6 +3,8 @@
 use super::*;
 use crate::config::Widget;
 use prismglas_fan::state::FanState;
+use prismglas_sys::network::{dns_kind, Dns};
+use prismglas_sys::space::{self, Space};
 use std::path::PathBuf;
 
 /// (folder, German, English)
@@ -11,6 +13,8 @@ const PROFILES: [(&str, &str, &str); 3] = [("play", "Spielen", "Gaming"), ("work
 fn name(l: Lang, w: Widget) -> &'static str {
     match w {
         Widget::Profiles => tr(l, "Profile", "Profiles"),
+        Widget::Games => tr(l, "Spiele", "Games"),
+        Widget::Learn => tr(l, "Mehr aus deinem PC", "More from your PC"),
         Widget::Temp => tr(l, "Temperaturverlauf", "Temperature history"),
         Widget::Cpu => tr(l, "Prozessor", "Processor"),
         Widget::Memory => tr(l, "Arbeitsspeicher", "Memory"),
@@ -25,12 +29,12 @@ fn name(l: Lang, w: Widget) -> &'static str {
     }
 }
 
-/// One number each: these sit two in a row.
+/// One number each: up to three of them share a row.
 fn small(w: Widget) -> bool {
-    matches!(w, Widget::Cpu | Widget::Memory | Widget::Gpu | Widget::Network)
+    matches!(w, Widget::Cpu | Widget::Memory | Widget::Gpu)
 }
 
-fn size(b: u64) -> String {
+pub(super) fn size(b: u64) -> String {
     let g = b as f64 / f64::from(1u32 << 30);
     if g >= 1000.0 {
         format!("{:.1} TB", g / 1024.0)
@@ -92,23 +96,18 @@ impl App {
             if list.is_empty() {
                 hint(ui, tr(l, "Noch nichts ausgewählt", "Nothing picked yet"), tr(l, "Über „Anpassen“ holst du dir Kacheln", "Use \"Customize\" to add tiles"));
             }
-            let mut i = 0;
-            while i < list.len() {
-                match list.get(i + 1) {
-                    Some(&next) if small(list[i]) && small(next) => {
-                        ui.columns(2, |c| {
-                            self.widget(&mut c[0], list[i]);
-                            self.widget(&mut c[1], next);
-                        });
-                        i += 2;
-                    }
-                    _ => {
-                        self.widget(ui, list[i]);
-                        i += 1;
-                    }
+            // Rows: a small tile takes up to two small neighbours along.
+            let mut rows: Vec<Vec<Widget>> = Vec::new();
+            for w in list {
+                match rows.last_mut() {
+                    Some(r) if small(w) && small(r[0]) && r.len() < 3 => r.push(w),
+                    _ => rows.push(vec![w]),
                 }
-                ui.add_space(4.0);
             }
+            ui::flow(ui, rows.len(), |ui, i| match &rows[i][..] {
+                [w] => self.widget(ui, *w),
+                row => ui.columns(row.len(), |c| row.iter().zip(c).for_each(|(w, ui)| self.widget(ui, *w))),
+            });
         });
     }
 
@@ -118,6 +117,7 @@ impl App {
         let no_fans = tr(l, "Braucht die Lüftersteuerung, einrichten im Reiter „Lüfter“", "Needs fan control, set it up in the \"Fans\" tab");
         match w {
             Widget::Profiles => return self.profile_card(ui),
+            Widget::Games => return self.games_card(ui),
             Widget::Temp if fans_run => return self.temperature_card(ui),
             Widget::Temp => return hint(ui, name(l, w), no_fans),
             Widget::Fans if !fans_run => return hint(ui, name(l, w), no_fans),
@@ -125,8 +125,15 @@ impl App {
             _ => {}
         }
         // The rest needs the first reading, a moment after opening.
-        let Some(s) = self.sys.clone() else { return };
+        let Some(s) = self.sys.clone() else {
+            return ui::skeleton_card(ui, match w {
+                Widget::Cpu | Widget::Memory | Widget::Gpu => 2,
+                Widget::Space | Widget::Pc => 6,
+                _ => 3,
+            });
+        };
         match w {
+            Widget::Learn => self.learn_card(ui, &s),
             Widget::Cpu => stat(ui, name(l, w), format!("{} %", s.load), s.pc.cpu.clone(), Some(f32::from(s.load) / 100.0)),
             Widget::Memory => {
                 let share = s.pc.ram_used as f32 / s.pc.ram_total.max(1) as f32;
@@ -136,18 +143,8 @@ impl App {
                 Some(g) => stat(ui, name(l, w), format!("{} °C", g.temp), format!("{} % {}, {:.1} / {:.0} GB", g.load, tr(l, "Last", "load"), f64::from(g.used) / 1024.0, f64::from(g.total) / 1024.0), Some(g.load as f32 / 100.0)),
                 None => stat(ui, name(l, w), "-".into(), tr(l, "Keine Werte (nur NVIDIA)", "No readings (NVIDIA only)").into(), None),
             },
-            Widget::Network => stat(ui, tr(l, "Netzwerk, Empfangen", "Network, receiving"), rate(s.net.0), format!("{} {}", tr(l, "Senden", "Sending"), rate(s.net.1)), None),
-            Widget::Space => card(ui, |ui| {
-                ui.heading(name(l, w));
-                for &(c, free, total) in &s.drives {
-                    let used = 1.0 - free as f32 / total.max(1) as f32;
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{c}:"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&format!("{} {} {}", size(free), tr(l, "frei von", "free of"), size(total)))));
-                    });
-                    ui::bar(ui, used, used > 0.9);
-                }
-            }),
+            Widget::Network => self.network_card(ui, &s),
+            Widget::Space => self.space_card(ui, &s),
             Widget::Programs => card(ui, |ui| {
                 ui.heading(tr(l, "Braucht den meisten Arbeitsspeicher", "Uses the most memory"));
                 for (n, bytes) in &s.top {
@@ -158,7 +155,10 @@ impl App {
                 }
             }),
             Widget::Disks => {
-                for d in &s.disks {
+                for (i, d) in s.disks.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(4.0);
+                    }
                     self.disk_card(ui, d);
                 }
             }
@@ -184,11 +184,193 @@ impl App {
                 });
             });
             for f in &snap.fans {
-                ui.horizontal(|ui| {
-                    ui.label(fan_name(l, &f.id));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| fan_values(ui, l, f));
-                });
+                fan_head(ui, l, f);
             }
+        });
+    }
+
+    // ------------------------------------------------------------ space
+
+    /// Every drive as one bar: what fills it, what is free, and what can go.
+    fn space_card(&mut self, ui: &mut Ui, s: &Snap) {
+        let l = self.lang;
+        let (demo, drives, dark) = (self.demo, s.drives.clone(), ui.visuals().dark_mode);
+        let ctx = ui.ctx().clone();
+        let space = self.space.get(&ctx, move || if demo { demo_space(&drives) } else { space::scan(&drives) });
+        let mut clean = false;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(l, "Speicherplatz", "Free space"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match space {
+                    Some(x) if x.temp + x.bin >= 1 << 20 => clean = ui::pill_button(ui, &format!("{} {}", size(x.temp + x.bin), tr(l, "aufräumen", "to clean up")), true, 0.0).clicked(),
+                    Some(_) => _ = ui.label(dim(tr(l, "Schon aufgeräumt", "Already clean"))),
+                    None => _ = ui.label(dim(tr(l, "Sieht nach, was drauf ist", "Looking at what is on them"))),
+                });
+            });
+            let mut seen = [0u64; 8];
+            for (c, free, total) in &s.drives {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{c}:")).family(FontFamily::Name(ui::SEMIBOLD.into())));
+                    if let Some(d) = s.disks.iter().find(|d| d.letters.contains(c)) {
+                        ui.label(dim(&d.model));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let t = format!("{} {} {}", size(*free), tr(l, "frei von", "free of"), size(*total));
+                        ui.label(egui::RichText::new(t).color(if free * 10 < *total { ui::err() } else { ui::text() }));
+                    });
+                });
+                match space.and_then(|x| x.drives.iter().find(|d| d.0 == *c)) {
+                    Some((_, parts)) => {
+                        let v: Vec<_> = parts.iter().enumerate().map(|(i, n)| (*n, part_color(i, dark), format!("{}  {}", part_name(l, i), size(*n)))).collect();
+                        ui::stack(ui, *total, &v);
+                        seen.iter_mut().zip(parts).for_each(|(a, b)| *a += b);
+                    }
+                    None if space.is_none() => ui::skeleton(ui, vec2(ui.available_width(), 16.0), 4.0),
+                    None => ui::bar(ui, (total - free) as f32 / (*total).max(1) as f32, free * 10 < *total),
+                }
+            }
+            let Some(x) = space else { return };
+            ui.add_space(4.0);
+            seen[5] += std::mem::take(&mut seen[6]);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (i, n) in seen.iter().enumerate().filter(|(_, n)| **n >= 1 << 20) {
+                    // Dot, name and size move to the next line together.
+                    let text = format!("{} {}", part_name(l, i), size(*n));
+                    let w = ui.painter().layout_no_wrap(text, FontId::proportional(14.0), Color32::WHITE).size().x + 28.0;
+                    if ui.available_size_before_wrap().x < w {
+                        ui.end_row();
+                    }
+                    ui::status_dot(ui, part_color(i, dark));
+                    ui.label(part_name(l, i));
+                    ui.label(dim(&size(*n)));
+                    ui.add_space(12.0);
+                }
+            });
+            egui::CollapsingHeader::new(tr(l, "Größte Programme und Dateien", "Biggest programs and files")).show(ui, |ui| {
+                for (n, b) in &x.programs {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(n).truncate());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&size(*b))));
+                    });
+                }
+                if ui::pill_button(ui, tr(l, "Programme in Windows entfernen", "Remove programs in Windows"), false, 0.0).clicked() {
+                    pages::open_url("ms-settings:appsfeatures");
+                }
+                ui.add_space(4.0);
+                for (p, b) in &x.files {
+                    ui.horizontal(|ui| {
+                        let name = p.file_name().unwrap_or_default().to_string_lossy();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui::pill_button(ui, tr(l, "Ordner zeigen", "Show folder"), false, 0.0).clicked() {
+                                if let Some(d) = p.parent() {
+                                    open_folder(d);
+                                }
+                            }
+                            ui.label(dim(&size(*b)));
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&*name).truncate()).on_hover_text(p.display().to_string()));
+                        });
+                    });
+                }
+            });
+        });
+        if clean {
+            self.cleaning = true;
+        }
+    }
+
+    /// Deleting cannot be undone, so it says how much and asks.
+    pub(super) fn clean_window(&mut self, ctx: &egui::Context) {
+        if !self.cleaning {
+            return;
+        }
+        let l = self.lang;
+        let found = self.space.ready().map(|x| (x.temp, x.bin));
+        let ((go, no), closed) = ui::modal(ctx, "clean", 400.0, |ui| {
+            ui.heading(tr(l, "Aufräumen?", "Clean up?"));
+            match found {
+                Some((temp, bin)) => {
+                    for (i, t, n) in [(ui::Icon::Broom, tr(l, "Alte temporäre Dateien", "Old temporary files"), temp), (ui::Icon::Disk, tr(l, "Papierkorb", "Recycle bin"), bin)] {
+                        ui.horizontal(|ui| {
+                            ui::icon(ui, i, ui::text2());
+                            ui.label(t);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(size(n)));
+                        });
+                    }
+                    ui.label(dim(tr(l, "Wird endgültig gelöscht. Programme und eigene Ordner bleiben, wie sie sind.", "Deleted for good. Programs and your own folders stay as they are.")));
+                }
+                None => ui::skeleton(ui, vec2(400.0, 48.0), 8.0),
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let go = found.is_some_and(|f| f.0 + f.1 > 0) && ui::pill_button(ui, tr(l, "Endgültig löschen", "Delete for good"), true, 0.0).clicked();
+                (go, ui::pill_button(ui, tr(l, "Abbrechen", "Cancel"), false, 0.0).clicked())
+            })
+            .inner
+        });
+        if go && !self.demo {
+            self.space.reset();
+            self.space.get(ctx, || {
+                space::clean();
+                space::scan(&prismglas_sys::stats::drives())
+            });
+        }
+        self.cleaning = !(go || no || closed);
+    }
+
+    // ------------------------------------------------------------ network
+
+    /// The way into the internet as a picture, and one line on what would be better.
+    fn network_card(&self, ui: &mut Ui, s: &Snap) {
+        let l = self.lang;
+        let n = &s.way;
+        let kind = n.dns.map(|ip| dns_kind(ip, n.vpn.is_some()));
+        let dns = match &kind {
+            Some(Dns::Router) => tr(l, "dein Router", "your router").into(),
+            Some(Dns::Vpn) => tr(l, "vom VPN", "from the VPN").into(),
+            Some(Dns::Known(name, _)) => (*name).to_string(),
+            _ => n.dns.map_or_else(|| "-".into(), |ip| ip.to_string()),
+        };
+        let mut nodes = vec![(if n.wifi { ui::Icon::Wifi } else { ui::Icon::Screen }, tr(l, "Dein PC", "Your PC"), if n.wifi { tr(l, "WLAN", "Wi-Fi").to_string() } else { tr(l, "Kabel", "Cable").into() })];
+        nodes.extend(n.vpn.clone().map(|v| (ui::Icon::Shield, "VPN", v)));
+        nodes.push((ui::Icon::Book, "DNS", dns));
+        nodes.push((ui::Icon::Globe, "Internet", n.ping.map_or_else(|| "-".into(), |p| format!("{p} ms"))));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(l, "Netzwerk", "Network"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&format!("↓ {}   ↑ {}", rate(s.net.0), rate(s.net.1)))));
+            });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
+            let (p, w) = (ui.painter(), r.width() / nodes.len() as f32);
+            for (i, (icon, title, value)) in nodes.iter().enumerate() {
+                let c = pos2(r.left() + w * (i as f32 + 0.5), r.top() + 24.0);
+                if i > 0 {
+                    p.line_segment([c - vec2(w - 28.0, 0.0), c - vec2(28.0, 0.0)], Stroke::new(1.5, ui::w(70)));
+                }
+                p.circle_stroke(c, 20.0, Stroke::new(1.5, ui::w(70)));
+                ui::icon_at(p, c - vec2(12.0, 12.0), 1.0, *icon, ui::text());
+                p.text(c + vec2(0.0, 34.0), Align2::CENTER_CENTER, title, FontId::proportional(12.0), ui::text2());
+                let mut job = egui::text::LayoutJob::simple(value.clone(), FontId::proportional(14.0), ui::text(), w - 8.0);
+                (job.wrap.max_rows, job.wrap.break_anywhere) = (1, true);
+                let g = p.layout_job(job);
+                p.galley(pos2(c.x - g.size().x / 2.0, c.y + 43.0), g, ui::text());
+            }
+            let tip = match (&kind, n.ping) {
+                (_, Some(60..)) if n.vpn.is_some() => tr(l, "Ein VPN-Server in deiner Nähe antwortet schneller", "A VPN server closer to you answers faster"),
+                (Some(Dns::Router | Dns::Known(_, false)), _) if n.vpn.is_none() => tr(l, "Quad9 (9.9.9.9) als DNS verrät weniger über dich", "Quad9 (9.9.9.9) as DNS reveals less about you"),
+                _ => return,
+            };
+            ui.horizontal(|ui| {
+                ui.label(dim(tip));
+                if n.vpn.is_none() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui::pill_button(ui, tr(l, "Ändern", "Change"), false, 0.0).clicked() {
+                            pages::open_url("ms-settings:network");
+                        }
+                    });
+                }
+            });
         });
     }
 
@@ -198,19 +380,17 @@ impl App {
         self.paths.rgb.with_file_name("profiles").join(PROFILES[i].0)
     }
 
-    /// Remember how glass, lights and fans are set right now.
-    fn save_profile(&mut self, i: usize) {
-        let d = self.profile_dir(i);
-        let saved = std::fs::create_dir_all(&d)
+    /// Remember how glass, lights and fans are set right now. False = not saved.
+    pub(super) fn save_to(&mut self, d: &std::path::Path) -> bool {
+        let saved = std::fs::create_dir_all(d)
             .and_then(|_| fans::save(&d.join("fans.json"), &self.fan))
             .and_then(|_| config::save_rgb(&d.join("lights.txt"), &self.rgb))
             .and_then(|_| config::save_glass(&d.join("config.txt"), &self.glass));
         self.err = saved.err().map(|e| format!("{}: {e}", d.display()));
-        self.profile = Some(i);
+        self.err.is_none()
     }
 
-    fn apply_profile(&mut self, i: usize) {
-        let d = self.profile_dir(i);
+    pub(super) fn apply_from(&mut self, d: &std::path::Path) {
         self.glass = config::load_glass(&d.join("config.txt"));
         self.glass_d.poke();
         // Lights that were never set stay as they are.
@@ -226,7 +406,6 @@ impl App {
                 self.fan_d.poke();
             }
         }
-        self.profile = Some(i);
     }
 
     fn profile_card(&mut self, ui: &mut Ui) {
@@ -267,10 +446,14 @@ impl App {
             });
         });
         if let Some(i) = save {
-            self.save_profile(i);
+            let d = self.profile_dir(i);
+            self.save_to(&d);
+            self.profile = Some(i);
         }
         if let Some(i) = apply {
-            self.apply_profile(i);
+            let d = self.profile_dir(i);
+            self.apply_from(&d);
+            self.profile = Some(i);
         }
     }
 
@@ -326,6 +509,35 @@ impl App {
             self.save_prefs();
         }
     }
+}
+
+/// Colors of the parts on the space bar, in the order of `Part::ALL` (dark, light): checked for color blindness.
+/// Temporary files and the bin share one. The button counts less: files in use or younger than a few days stay.
+const PARTS: [(u32, u32); 7] = [(0x338ced, 0x257de0), (0xe76624, 0xf47230), (0x00a888, 0x00b894), (0xd28e05, 0xf2a600), (0xe24d8b, 0xee7fac), (0x0aac23, 0x008a17), (0x0aac23, 0x008a17)];
+
+fn part_color(i: usize, dark: bool) -> Color32 {
+    PARTS.get(i).map_or(ui::w(90), |c| {
+        let [_, r, g, b] = if dark { c.0 } else { c.1 }.to_be_bytes();
+        Color32::from_rgb(r, g, b)
+    })
+}
+
+fn part_name(l: Lang, i: usize) -> &'static str {
+    match i {
+        0 => "Windows",
+        1 => tr(l, "Programme", "Programs"),
+        2 => tr(l, "Spiele", "Games"),
+        3 => tr(l, "Bilder", "Pictures"),
+        4 => tr(l, "Deine Dateien", "Your files"),
+        5 | 6 => tr(l, "Temporär", "Temporary"),
+        _ => tr(l, "Rest", "Other"),
+    }
+}
+
+/// Demo: a plausible split instead of reading the drives.
+fn demo_space(drives: &[(char, u64, u64)]) -> Space {
+    let split = |used: u64| [22, 14, 30, 8, 12, 2, 1, 11].map(|p| used / 100 * p);
+    Space { drives: drives.iter().map(|(c, free, total)| (*c, split(total - free))).collect(), temp: 3 << 30, bin: 1 << 30, programs: vec![("Demo Studio".into(), 9 << 30), ("Demo Player".into(), 2 << 30)], files: vec![] }
 }
 
 /// Move the entry at `from` to the place of the entry at `to`.

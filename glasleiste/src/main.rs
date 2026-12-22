@@ -1,12 +1,14 @@
 //! glasleiste starter: injects glasleiste_tap.dll into Explorer via XAML Diagnostics.
 //!   glasleiste run      inject, re-inject after Explorer restarts (stays running)
 //!   glasleiste restore  write `mode=default` into the config (taskbar returns to normal)
+//!   glasleiste lights-off  what happens to the lights at shutdown, for a try
 //!   glasleiste tray-test  only the tray icon (no injection); ends via the menu entry "Beenden"
 //! Options: `--config <path>` (config file instead of %APPDATA%), `--trace` (DLL logs the element tree),
 //! `--process <exe>` (diagnostics: inject into all processes of that name instead of the taskbar).
 //! `run` also styles the Start menu and the search window (SearchHost, an AppContainer) while `start=on`.
 
 mod folders;
+mod lights;
 mod tray;
 
 use std::os::windows::ffi::OsStrExt;
@@ -71,10 +73,9 @@ fn main() -> ExitCode {
             tray::run_loop(None);
             Err("tray window ended".into())
         }
-        (Some("install"), _) => install(),
-        (Some("uninstall"), _) => uninstall(),
+        (Some("lights-off"), _) => lights::off().then_some(()).ok_or_else(|| "no supported lighting chip".into()),
         (Some("run" | "restore"), Err(e)) => Err(e),
-        _ => Err("usage: glasleiste run | restore [--config <path>] [--trace] [--process <exe>] | install | uninstall | tray-test".to_string()),
+        _ => Err("usage: glasleiste run | restore [--config <path>] [--trace] [--process <exe>] | lights-off | tray-test".to_string()),
     };
     tray::remove();
     match result {
@@ -83,43 +84,6 @@ fn main() -> ExitCode {
             eprintln!("glasleiste: {e}");
             ExitCode::FAILURE
         }
-    }
-}
-
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// Copy the programs to `%LOCALAPPDATA%\glasleiste\bin` and start `run` at logon.
-/// `conhost --headless` keeps the console window away; shortcut: reg.exe instead of the registry API.
-fn install() -> Result<(), String> {
-    let src = std::env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("no exe folder")?.to_path_buf();
-    let dst = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA not set")?).join("glasleiste").join("bin");
-    std::fs::create_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    if src != dst {
-        for f in ["glasleiste.exe", "glasleiste_tap.dll", "glasleiste-settings.exe", "prismglas.exe"] {
-            let from = src.join(f);
-            if from.exists() {
-                std::fs::copy(&from, dst.join(f)).map_err(|e| format!("copy {f}: {e} (stop `glasleiste run` and restart Explorer first)"))?;
-            }
-        }
-    }
-    let cmd = format!("conhost.exe --headless \"{}\" run", dst.join("glasleiste.exe").display());
-    reg(&["add", RUN_KEY, "/v", "glasleiste", "/t", "REG_SZ", "/d", &cmd, "/f"])?;
-    println!("installed to {}; starts at logon", dst.display());
-    Ok(())
-}
-
-fn uninstall() -> Result<(), String> {
-    reg(&["delete", RUN_KEY, "/v", "glasleiste", "/f"])?;
-    println!("autostart removed (files stay in %LOCALAPPDATA%\\glasleiste\\bin)");
-    Ok(())
-}
-
-fn reg(args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new("reg").args(args).output().map_err(|e| format!("reg.exe: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!("reg.exe failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
@@ -226,7 +190,7 @@ fn run(opts: &Opts) -> Result<(), String> {
 
 /// Once at start: `prismglas.exe --apply` restores the saved lighting (headless, ends itself). Only if a state was
 /// saved; fire-and-forget so it never delays the injection.
-fn apply_rgb() {
+pub(crate) fn apply_rgb() {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let dir = PathBuf::from(appdata).join("prismglas");
     // rgb.json: written by version 0.1, still understood.

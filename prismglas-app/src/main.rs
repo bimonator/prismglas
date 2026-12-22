@@ -8,11 +8,13 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod autostart;
 mod config;
 mod fans;
 mod fansvc;
 mod driverjob;
 mod gpu;
+mod later;
 mod lightsetup;
 mod rgbwork;
 mod sysinfo;

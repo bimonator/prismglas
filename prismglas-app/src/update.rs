@@ -1,6 +1,5 @@
 //! "Install update": newest release of the GitHub repository, its one setup file, checked against the SHA256 GitHub publishes.
-//! While the repository is private the anonymous request finds nothing; then the GitHub CLI (`gh`) of a signed-in developer is
-//! asked instead. No token is ever stored or read here.
+//! No sign-in, no token.
 
 use crate::lightsetup::{run, sha256_hex, system_tool, CREATE_NO_WINDOW};
 use prismglas_fan::{proto::older, state::json_get};
@@ -10,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-const REPO: &str = "bimonator/prismglas";
+pub const REPO: &str = "bimonator/prismglas";
 const FILE: &str = "Prismglas-Setup.exe";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -65,17 +64,10 @@ pub fn install(st: &UpdateState, r: Release, dir: PathBuf, repaint: impl Fn() + 
     work(st, Update::Installing, move || if fetch(&r, &dir).is_some_and(|f| Command::new(f).args(["/quiet", "/open"]).spawn().is_ok()) { Update::Installing } else { Update::Failed }, repaint);
 }
 
-fn gh(args: &[&OsStr]) -> Option<String> {
-    let o = Command::new("gh").args(args).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
 fn latest() -> Option<Release> {
-    let path = format!("repos/{REPO}/releases/latest");
-    let url = format!("https://api.github.com/{path}");
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let o = Command::new(system_tool("curl.exe")).args(["--fail", "--silent", "--proto", "=https", "--max-time", "20", &url]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    let text = if o.status.success() { String::from_utf8_lossy(&o.stdout).into_owned() } else { gh(&["api".as_ref(), path.as_ref()])? };
-    parse(&text)
+    o.status.success().then(|| parse(&String::from_utf8_lossy(&o.stdout)))?
 }
 
 /// Tag and hash go into a URL and a comparison, so anything unexpected means "no release".
@@ -97,7 +89,7 @@ fn fetch(r: &Release, dir: &Path) -> Option<PathBuf> {
     let url = format!("https://github.com/{REPO}/releases/download/{}/{FILE}", r.tag);
     let o = OsStr::new;
     if !run("curl.exe", &[o("-L"), o("--fail"), o("--silent"), o("--proto"), o("=https"), o("--proto-redir"), o("=https"), o("--max-time"), o("900"), o("-o"), file.as_os_str(), o(&url)]) {
-        gh(&[o("release"), o("download"), o(&r.tag), o("-R"), o(REPO), o("-p"), o(FILE), o("-O"), file.as_os_str(), o("--clobber")])?;
+        return None;
     }
     if sha256_hex(&file).ok()? != r.sha256 {
         let _ = std::fs::remove_file(&file);
