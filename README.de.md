@@ -15,7 +15,8 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 ## Was drin ist
 
 - **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
-- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann
+- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses
+- **Farbe von selbst**: das Licht folgt dem laufenden Spiel oder dem Bildschirm
 - **Lüfter**: leise, normal, volle Leistung oder eigene Kurve, fließend oder in Stufen, nach Prozessor oder der wärmeren Grafikkarte
 - **Treiber**: NVIDIA und Windows Update mit einem Klick
 - **Zentrale**: eigene Kacheln für Temperaturen, Auslastung, was deine Laufwerke füllt (mit Aufräumen per Klick), Netzwerk, SSD-Zustand und Akkus
@@ -37,6 +38,7 @@ Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original
 <summary><b>Grenzen</b></summary>
 
 - Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E) und den kostenlosen Treiber [PawnIO](https://pawnio.eu).
+- Die Farbe von selbst bleibt im Hintergrund aktiv, solange sie an ist: etwa 5 MB, dazu etwa 30 MB für die Licht-Komponente, während eine Farbe vom Bildschirm gezeigt wird.
 - Nicht jede Maus, Tastatur oder Headset lässt andere Programme ans Licht.
 - Was ins Netz geht: die Suche nach Updates und Treibern, Downloads, die du startest, und ein Ping an 1.1.1.1 für die Antwortzeit in der Zentrale. Kein Konto, keine Statistik.
 - Beim Datei-Explorer werden nur Tab- und Adressleiste zu Glas.

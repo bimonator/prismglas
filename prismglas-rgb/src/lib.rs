@@ -3,6 +3,7 @@
 //! Public API contract (the GUI codes against this; keep signatures stable):
 //! blocking calls, no async, no panics across the API.
 
+pub mod keyboard;
 mod plan;
 mod proto;
 
@@ -38,6 +39,8 @@ pub struct Device {
     pub native_modes: Vec<String>,
     /// Zones can run their own native effect (OpenRGB protocol 6).
     pub zone_modes: bool,
+    /// Cannot move by itself: `apply` skips moving effects, someone has to `keyboard::play` them.
+    pub played: bool,
 }
 
 /// Own effect for one zone, see `RgbManager::apply_zones`.
@@ -77,6 +80,8 @@ impl std::fmt::Display for RgbError {
 }
 impl std::error::Error for RgbError {}
 
+/// Index of the keyboard Prismglas talks to itself (see `keyboard`), far behind those of the server.
+const KEYBOARD: u32 = 1000;
 const ADDR: &str = "127.0.0.1:6742";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -231,8 +236,8 @@ fn has_zone_modes(ctrl: &Controller) -> bool {
 /// Native modes tried first for `identify`.
 const FLASH: &[&str] = &["Flashing", "Blinking", "Breathing"];
 
-/// Resize zones, then show `base` on the device and `own` (zone index, effect, brightness) on single zones.
-fn run(c: &mut Client, id: u32, mut ctrl: Controller, base @ (be, bb): (Effect, u8), sizes: &[(String, u32)], own: &[(usize, Effect, u8)], identify: bool) -> Result<(), RgbError> {
+/// Set the LED count of addressable zones. Returns the controller as it is afterwards.
+fn resize(c: &mut Client, id: u32, ctrl: Controller, sizes: &[(String, u32)]) -> Result<Controller, RgbError> {
     let mut resized = false;
     for (i, z) in ctrl.zones.iter().enumerate() {
         let want = sizes.iter().find(|(n, _)| *n == z.name).map(|(_, n)| (*n).max(z.leds_min).min(z.leds_max));
@@ -241,9 +246,12 @@ fn run(c: &mut Client, id: u32, mut ctrl: Controller, base @ (be, bb): (Effect, 
             resized = true;
         }
     }
-    if resized {
-        ctrl = c.controller(id)?; // LED list changed: plan against the new one
-    }
+    if resized { c.controller(id) } else { Ok(ctrl) } // LED list changed: plan against the new one
+}
+
+/// Resize zones, then show `base` on the device and `own` (zone index, effect, brightness) on single zones.
+fn run(c: &mut Client, id: u32, ctrl: Controller, base @ (be, bb): (Effect, u8), sizes: &[(String, u32)], own: &[(usize, Effect, u8)], identify: bool) -> Result<(), RgbError> {
+    let ctrl = resize(c, id, ctrl, sizes)?;
     if has_zone_modes(&ctrl) {
         // A device-wide update does not clear zone modes: send every zone without own effect back to the device (-1).
         for (i, z) in ctrl.zones.iter().enumerate() {
@@ -335,7 +343,9 @@ impl RgbManager {
     /// Devices currently known to the server.
     pub fn devices(&self) -> Result<Vec<Device>, RgbError> {
         let mut c = Client::connect()?;
-        c.ids()?
+        let own = keyboard::find().map(|_| Device { index: KEYBOARD, name: keyboard::NAME.into(), kind: "Keyboard".into(), native_modes: vec!["Static".into()], zone_modes: false, played: true });
+        let mut all: Vec<Device> = c
+            .ids()?
             .into_iter()
             .zip(0..)
             .map(|(id, i)| {
@@ -344,11 +354,14 @@ impl RgbManager {
                     index: i,
                     kind: kind_name(d.kind).into(),
                     zone_modes: has_zone_modes(&d),
+                    played: false,
                     name: d.name,
                     native_modes: d.modes.into_iter().map(|m| m.name).collect(),
                 })
             })
-            .collect()
+            .collect::<Result<_, RgbError>>()?;
+        all.extend(own);
+        Ok(all)
     }
 
     /// Apply an effect. `brightness` is 0..=100 (scales the colors).
@@ -368,15 +381,42 @@ impl RgbManager {
     /// whole device goes per-LED with one flat colour per zone (non-static effects reduced to their colour, cycle/rainbow to white).
     /// A listed zone that has no modes of its own on a zone-mode device just follows `base`.
     pub fn apply_zones(&self, device: u32, base: Effect, brightness: u8, sizes: &[(String, u32)], own: &[ZoneEffect]) -> Result<(), RgbError> {
+        if device == KEYBOARD {
+            return keyboard::apply(base, brightness);
+        }
         let mut c = Client::connect()?;
         let (id, ctrl) = c.controller_checked(device)?;
         let own: Vec<_> = own.iter().filter_map(|o| Some((ctrl.zones.iter().position(|z| z.name == o.zone)?, o.effect, o.brightness))).collect();
         run(&mut c, id, ctrl, (base, brightness), sizes, &own, false)
     }
 
+    /// One colour on the whole device for lights that change often: LED by LED, which no device stores.
+    /// False = it cannot do that, nothing was sent.
+    pub fn paint(&self, device: u32, color: Rgb, brightness: u8, sizes: &[(String, u32)]) -> Result<bool, RgbError> {
+        if device == KEYBOARD {
+            return keyboard::play(Effect::Static(color), brightness, Duration::ZERO).map(|_| true);
+        }
+        let mut c = Client::connect()?;
+        let (id, ctrl) = c.controller_checked(device)?;
+        let ctrl = resize(&mut c, id, ctrl, sizes)?;
+        let Some(p) = plan::direct(&ctrl, color, brightness) else { return Ok(false) };
+        for (i, _) in ctrl.zones.iter().enumerate().filter(|(_, z)| z.active_mode != -1 && !z.modes.is_empty()) {
+            c.send(id, PKT_UPDATE_ZONE_MODE, &update_zone_mode_payload(i as u32, -1, None, c.proto))?;
+        }
+        if ctrl.active_mode as u32 == p.mode_index {
+            c.send(id, PKT_UPDATE_LEDS, &update_leds_payload(p.leds.as_deref().unwrap_or_default()))?;
+        } else {
+            c.set_mode(id, &p)?;
+        }
+        c.controller(id).map(|_| true)
+    }
+
     /// Everything dark, zone `zone` (index from `zones`) flashes white (native flashing/breathing if the zone has it, else static white).
     /// The caller re-applies the saved state afterwards.
     pub fn identify(&self, device: u32, zone: u32) -> Result<(), RgbError> {
+        if device == KEYBOARD {
+            return Err(err("no zones"));
+        }
         let mut c = Client::connect()?;
         let (id, ctrl) = c.controller_checked(device)?;
         if zone as usize >= ctrl.zones.len() {
@@ -398,6 +438,9 @@ impl RgbManager {
 
     /// Zones (connectors) of a device with their LED counts.
     pub fn zones(&self, device: u32) -> Result<Vec<ZoneInfo>, RgbError> {
+        if device == KEYBOARD {
+            return Ok(Vec::new());
+        }
         let ctrl = Client::connect()?.controller_checked(device)?.1;
         Ok(zone_infos(&ctrl))
     }

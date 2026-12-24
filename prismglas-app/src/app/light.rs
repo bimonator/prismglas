@@ -19,20 +19,30 @@ fn place_label(l: Lang, p: Place) -> &'static str {
     }
 }
 
-const CASE: egui::Vec2 = vec2(264.0, 272.0);
+const CASE: egui::Vec2 = vec2(380.0, 344.0);
 
-/// Side view into an open case: rear at the left, front at the right.
+/// Side view into an open case as the owner drew it: rear at the left, front at the right, fans in the walls seen at an angle.
 fn place_rect(p: Place) -> Rect {
     let (x, y, w, h) = match p {
-        Place::Top => (64.0, 12.0, 120.0, 28.0),
-        Place::Rear => (12.0, 56.0, 56.0, 64.0),
-        Place::Cooler => (84.0, 60.0, 56.0, 56.0),
-        Place::Memory => (152.0, 52.0, 36.0, 72.0),
-        Place::Graphics => (28.0, 144.0, 160.0, 40.0),
-        Place::Front => (200.0, 52.0, 52.0, 168.0),
-        Place::Bottom => (28.0, 232.0, 160.0, 28.0),
+        Place::Top => (40.0, 10.0, 268.0, 36.0),
+        Place::Rear => (10.0, 72.0, 40.0, 92.0),
+        Place::Cooler => (84.0, 84.0, 72.0, 72.0),
+        Place::Memory => (188.0, 68.0, 60.0, 104.0),
+        Place::Graphics => (28.0, 200.0, 228.0, 56.0),
+        Place::Front => (324.0, 48.0, 44.0, 252.0),
+        Place::Bottom => (40.0, 298.0, 268.0, 36.0),
     };
     Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+/// Another device that sits in the case.
+fn place_of_kind(kind: &str) -> Option<Place> {
+    match kind.to_ascii_lowercase().as_str() {
+        "memory" => Some(Place::Memory),
+        "graphics card" => Some(Place::Graphics),
+        "cooler" => Some(Place::Cooler),
+        _ => None,
+    }
 }
 
 /// Color of an effect at `u` (0..=1) along the LEDs.
@@ -46,84 +56,161 @@ fn lit_at(x: Light, u: f32) -> Color32 {
     }
 }
 
-/// Fan with a light ring; without a light only its outline.
+/// PC fan from the front: square frame, wide curved blades, a light ring if it has one.
 pub(super) fn fan(p: &Painter, c: egui::Pos2, r: f32, light: Option<Light>, line: Color32) {
-    let at = |a: f32, r: f32| c + r * vec2(a.cos(), a.sin());
-    match light {
-        Some(x) => {
-            for k in 0..32 {
-                let a = |k: usize| k as f32 / 32.0 * std::f32::consts::TAU;
-                p.line_segment([at(a(k), r - 2.0), at(a(k + 1) + 0.02, r - 2.0)], Stroke::new(4.0, lit_at(x, k as f32 / 32.0)));
-            }
+    if r >= 12.0 {
+        p.rect_stroke(Rect::from_center_size(c, egui::Vec2::splat(2.0 * r)), r * 0.28, Stroke::new(1.5, line), StrokeKind::Inside);
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            p.circle_filled(c + vec2(x, y) * r * 0.82, (r * 0.05).max(0.8), line);
         }
-        None => _ = p.circle_stroke(c, r - 1.0, Stroke::new(1.5, line)),
     }
-    for k in 0..7 {
-        let a = k as f32 / 7.0 * std::f32::consts::TAU;
-        p.add(egui::Shape::line((0..=4).map(|i| at(a + i as f32 * 0.18, r * (0.25 + 0.13 * i as f32))).collect(), Stroke::new(1.5, line)));
-    }
-    p.circle_filled(c, r * 0.18, line);
+    rotor(p, c, egui::Vec2::splat(r * 0.92), 0.0, light, line);
 }
 
-/// One part of the PC, drawn as it looks through the glass side of the case.
-fn part(p: &Painter, pl: Place, r: Rect, light: Option<Light>, line: Color32) {
-    let frame = |r: Rect, rad: f32| _ = p.rect_stroke(r, rad, Stroke::new(1.5, line), StrokeKind::Inside);
-    let strip = |r: Rect| _ = light.map(|x| p.add(light_shape(r, x.kind, x.color)));
-    let radius = |a: f32, b: f32| a.min(b) / 2.0;
-    match pl {
-        Place::Rear => fan(p, r.center(), radius(r.width(), r.height()) - 2.0, light, line),
-        Place::Cooler => {
-            frame(r, 6.0);
-            fan(p, r.center(), radius(r.width(), r.height()) - 5.0, light, line);
+/// The round part, `r` = half width and half height (a fan seen at an angle is flat), turned by `turn`.
+fn rotor(p: &Painter, c: egui::Pos2, r: egui::Vec2, turn: f32, light: Option<Light>, line: Color32) {
+    let at = |a: f32, k: f32| c + r * k * vec2(a.cos(), a.sin());
+    let big = r.max_elem();
+    let ring = |k: f32, s: Stroke| p.add(egui::Shape::ellipse_stroke(c, r * k, s));
+    let n = if big < 12.0 { 4 } else { 5 };
+    let slot = std::f32::consts::TAU / n as f32;
+    for b in 0..n {
+        let u = b as f32 / n as f32;
+        let col = light.map_or(line.gamma_multiply(0.42), |x| lit_at(x, u).gamma_multiply(0.62));
+        // From hub to rim: gets wider and leans forward.
+        let edge = |side: f32| (0..=8).map(move |i| i as f32 / 8.0).map(move |t| (slot * b as f32 + turn + 0.55 * t * t + side * slot * (0.30 + 0.13 * t), 0.24 + 0.62 * t));
+        let (l, rr): (Vec<_>, Vec<_>) = (edge(-1.0).map(|q| at(q.0, q.1)).collect(), edge(1.0).map(|q| at(q.0, q.1)).collect());
+        let mut m = egui::Mesh::default();
+        for (a, b) in l.iter().zip(&rr) {
+            m.colored_vertex(*a, col);
+            m.colored_vertex(*b, col);
         }
-        Place::Front => {
-            for k in 0..3 {
-                fan(p, pos2(r.center().x, r.top() + r.height() * (k as f32 + 0.5) / 3.0), radius(r.width(), r.height() / 3.0) - 2.0, light, line);
+        for i in 0..l.len() as u32 - 1 {
+            m.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+            m.add_triangle(2 * i + 1, 2 * i + 3, 2 * i + 2);
+        }
+        p.add(egui::Shape::mesh(m));
+        // A mesh has hard edges, a thin line softens them.
+        p.add(egui::Shape::line(l, Stroke::new(0.8, col)));
+        p.add(egui::Shape::line(rr, Stroke::new(0.8, col)));
+    }
+    p.add(egui::Shape::ellipse_filled(c, r * 0.25, line));
+    match light {
+        Some(x) => {
+            let w = (big * 0.11).clamp(1.5, 4.0);
+            for k in 0..32 {
+                let a = |k: usize| k as f32 / 32.0 * std::f32::consts::TAU;
+                p.line_segment([at(a(k), 0.95), at(a(k + 1) + 0.02, 0.95)], Stroke::new(w, lit_at(x, k as f32 / 32.0)));
             }
         }
+        None => _ = ring(0.97, Stroke::new(1.5, line)),
+    }
+}
+
+/// Fan in a wall: `deep` = how far its housing reaches into the case.
+fn wall_fan(p: &Painter, c: egui::Pos2, r: egui::Vec2, deep: egui::Vec2, turn: f32, light: Option<Light>, line: Color32) {
+    let soft = Stroke::new(1.5, line.gamma_multiply(0.6));
+    p.add(egui::Shape::ellipse_stroke(c - deep, r, soft));
+    let side = if deep.x == 0.0 { vec2(r.x, 0.0) } else { vec2(0.0, r.y) };
+    for s in [-1.0, 1.0] {
+        p.line_segment([c - deep + side * s, c + side * s], soft);
+    }
+    rotor(p, c, r, turn, light, line);
+}
+
+/// One part of the PC, drawn as it looks through the glass side of the case. `aio` = water cooling instead of an air cooler.
+fn part(p: &Painter, pl: Place, r: Rect, aio: bool, turn: f32, light: Option<Light>, line: Color32) {
+    let frame = |r: Rect, rad: f32| _ = p.rect_stroke(r, rad, Stroke::new(1.5, line), StrokeKind::Inside);
+    let strip = |r: Rect| _ = light.map(|x| p.add(light_shape(r, x.kind, x.color)));
+    let c = r.center();
+    match pl {
+        Place::Rear => wall_fan(p, c + vec2(3.0, 0.0), vec2(13.0, 42.0), vec2(8.0, 0.0), turn, light, line),
+        Place::Front => {
+            for k in [-1.0, 0.0, 1.0] {
+                wall_fan(p, c + vec2(-3.0, 84.0 * k), vec2(14.0, 39.0), vec2(-8.0, 0.0), turn, light, line);
+            }
+        }
+        Place::Top | Place::Bottom => {
+            let up = if pl == Place::Top { 1.0 } else { -1.0 };
+            for k in [-1.0, 0.0, 1.0] {
+                wall_fan(p, c + vec2(90.0 * k, 3.0 * up), vec2(41.0, 11.0), vec2(0.0, 7.0 * up), turn, light, line);
+            }
+        }
+        Place::Cooler if aio => {
+            frame(r.shrink(4.0), 14.0);
+            p.circle_filled(c, 25.0, Color32::from_black_alpha(90));
+            match light {
+                Some(x) => {
+                    for k in 0..32 {
+                        let at = |k: usize| c + 23.0 * egui::Vec2::angled(k as f32 / 32.0 * std::f32::consts::TAU);
+                        p.line_segment([at(k), at(k + 1)], Stroke::new(4.0, lit_at(x, k as f32 / 32.0)));
+                    }
+                }
+                None => _ = p.circle_stroke(c, 23.0, Stroke::new(1.5, line)),
+            }
+            p.text(c, Align2::CENTER_CENTER, "CPU", FontId::proportional(12.0), line);
+        }
+        Place::Cooler => fan(p, c, r.width() / 2.0, light, line),
         Place::Memory => {
             for k in 0..4 {
-                let s = Rect::from_min_size(pos2(r.left() + 1.0 + 9.0 * k as f32, r.top()), vec2(6.0, r.height()));
+                let s = Rect::from_min_size(pos2(r.left() + 3.0 + 15.0 * k as f32, r.top()), vec2(9.0, r.height()));
                 frame(s, 2.0);
-                strip(Rect::from_min_size(s.min, vec2(6.0, 24.0)));
+                strip(Rect::from_min_size(s.min + vec2(2.0, 2.0), vec2(5.0, r.height() * 0.45)));
             }
         }
         Place::Graphics => {
             frame(r, 6.0);
-            for x in [0.25, 0.6] {
-                fan(p, pos2(r.left() + r.width() * x, r.top() + 17.0), 13.0, None, line);
+            // Bracket at the rear, the fans blow down.
+            p.line_segment([r.left_top() + vec2(8.0, 0.0), r.left_bottom() + vec2(8.0, 0.0)], Stroke::new(1.5, line));
+            for x in [0.29, 0.73] {
+                rotor(p, pos2(r.left() + r.width() * x, r.bottom() - 17.0), vec2(42.0, 11.0), turn, light, line);
             }
-            strip(Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 7.0), pos2(r.right() - 6.0, r.bottom() - 3.0)));
+            strip(Rect::from_min_max(pos2(r.left() + 16.0, r.top() + 8.0), pos2(r.right() - 10.0, r.top() + 14.0)));
         }
-        Place::Top | Place::Bottom => {
-            frame(r, 6.0);
-            for k in 0..8 {
-                let x = r.left() + r.width() * (k as f32 + 1.0) / 9.0;
-                p.line_segment([pos2(x - 4.0, r.top() + 8.0), pos2(x + 4.0, r.top() + 8.0)], Stroke::new(1.5, line));
-            }
-            strip(Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 11.0), pos2(r.right() - 6.0, r.bottom() - 5.0)));
+    }
+}
+
+/// Radiator behind the front fans, and the two hoses from it to the pump.
+fn water(p: &Painter, o: egui::Vec2, line: Color32) {
+    let rad = Rect::from_min_size(pos2(300.0, 52.0), vec2(12.0, 244.0)).translate(o);
+    p.rect_stroke(rad, 3.0, Stroke::new(1.5, line), StrokeKind::Inside);
+    for k in 1..24 {
+        let y = rad.top() + rad.height() * k as f32 / 24.0;
+        p.line_segment([pos2(rad.left() + 3.0, y), pos2(rad.right() - 3.0, y)], Stroke::new(1.0, line.gamma_multiply(0.5)));
+    }
+    for (y0, y1) in [(110.0, 62.0), (126.0, 78.0)] {
+        let hose = [pos2(152.0, y0), pos2(226.0, y0 + 8.0), pos2(256.0, y1), pos2(300.0, y1)].map(|q| q + o);
+        for s in [Stroke::new(9.0, Color32::from_rgb(112, 114, 122)), Stroke::new(6.0, Color32::from_rgb(38, 39, 45))] {
+            p.add(egui::epaint::CubicBezierShape::from_points_stroke(hose, false, Color32::TRANSPARENT, s));
         }
     }
 }
 
 /// The open case; every part shows the light of its connector. `lit` = look per place, `sel` = outlined place. Returns the clicked one.
-fn case_picture(ui: &mut Ui, l: Lang, lit: &[(Place, Light)], sel: Option<Place>, placing: bool) -> Option<Place> {
+fn case_picture(ui: &mut Ui, l: Lang, lit: &[(Place, Light)], aio: bool, sel: Option<Place>, placing: bool) -> Option<Place> {
     let (rect, base) = ui.allocate_exact_size(CASE, Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, 12, Color32::from_black_alpha(56));
-    p.rect_stroke(rect, 12, Stroke::new(1.0, ui::w(46)), StrokeKind::Inside);
-    // Mainboard behind the parts.
-    p.rect_filled(Rect::from_min_max(pos2(72.0, 48.0), pos2(194.0, 222.0)).translate(rect.min.to_vec2()), 4, ui::w(10));
+    let o = rect.min.to_vec2();
+    p.rect_filled(rect, 16, Color32::from_black_alpha(56));
+    p.rect_stroke(rect, 16, Stroke::new(2.0, ui::w(60)), StrokeKind::Inside);
+    // Mainboard behind the parts, with the slot the graphics card sits in.
+    p.rect_filled(Rect::from_min_max(pos2(60.0, 56.0), pos2(290.0, 288.0)).translate(o), 6, ui::w(12));
+    p.rect_filled(Rect::from_min_size(pos2(72.0, 268.0), vec2(150.0, 6.0)).translate(o), 2, ui::w(22));
     let mut hit = None;
     for pl in Place::ALL {
-        let r = place_rect(pl).translate(rect.min.to_vec2());
+        let r = place_rect(pl).translate(o);
         let resp = ui.interact(r, base.id.with(pl as u8), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(place_label(l, pl));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, place_label(l, pl)));
         let light = lit.iter().find(|x| x.0 == pl).map(|x| x.1);
-        let on = sel == Some(pl) || resp.has_focus();
-        part(&p, pl, r, light, ui::w(if resp.hovered() || placing { 190 } else { 110 }));
-        if on {
-            p.rect_stroke(r.expand(4.0), 8, Stroke::new(2.0, ui::ACCENT), StrokeKind::Inside);
+        // A push with the finger: the fans turn a little and come to rest.
+        let turn = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("turn"), resp.hovered(), 0.9, egui::emath::easing::cubic_out) * 2.7;
+        let line = ui::w(if resp.hovered() || placing { 200 } else { 120 });
+        part(&p, pl, r, aio, turn, light, line);
+        if pl == Place::Memory && aio {
+            water(&p, o, ui::w(120)); // the hoses pass in front of the memory
+        }
+        if sel == Some(pl) || resp.has_focus() {
+            p.rect_stroke(r.expand(4.0), 10, Stroke::new(2.0, ui::ACCENT), StrokeKind::Inside);
         }
         if resp.clicked() {
             hit = Some(pl);
@@ -180,14 +267,26 @@ fn device_picture(p: &Painter, r: Rect, kind: &str, laptop: bool, light: Option<
             glow(rect(23.0, 38.0, 6.0, 8.0));
             glow(rect(67.0, 38.0, 6.0, 8.0));
         }
-        "dram" => {
+        "gamepad" => {
+            path(&[(30.0, 14.0), (66.0, 14.0), (80.0, 22.0), (88.0, 48.0), (80.0, 54.0), (66.0, 42.0), (30.0, 42.0), (16.0, 54.0), (8.0, 48.0), (16.0, 22.0), (30.0, 14.0)]);
+            path(&[(26.0, 21.0), (26.0, 31.0)]);
+            path(&[(21.0, 26.0), (31.0, 26.0)]);
+            for (x, y) in [(70.0, 21.0), (75.0, 26.0), (70.0, 31.0), (65.0, 26.0)] {
+                p.circle_filled(o + vec2(x, y) * k, 1.8 * k, line);
+            }
+            for x in [38.0, 58.0] {
+                p.circle_stroke(o + vec2(x, 35.0) * k, 4.5 * k, s);
+            }
+            glow(rect(38.0, 17.0, 20.0, 8.0));
+        }
+        "memory" => {
             frame(rect(6.0, 18.0, 84.0, 28.0), 3.0);
             for c in 0..6 {
                 frame(rect(12.0 + 12.5 * c as f32, 30.0, 9.0, 10.0), 1.0);
             }
             glow(rect(8.0, 20.0, 80.0, 6.0));
         }
-        "gpu" => {
+        "graphics card" => {
             frame(rect(6.0, 12.0, 84.0, 36.0), 4.0);
             for x in [27.0, 66.0] {
                 fan(p, o + vec2(x, 28.0) * k, 13.0 * k, None, line);
@@ -283,11 +382,13 @@ impl App {
             }
         }
         self.device_card(ui);
+        ui.add_space(4.0);
+        self.follow_card(ui);
         let key = self.light_key();
         if key.is_empty() {
             return;
         }
-        let zones = self.zones.get(&self.sel_dev).cloned().unwrap_or_default();
+        let (dev, zones) = (self.sel_dev, self.zones.get(&self.sel_dev).cloned().unwrap_or_default());
         let mut cfg = self.rgb.device(&key).cloned().unwrap_or_default();
         cfg.key = key.clone();
         let before = cfg.clone();
@@ -320,7 +421,7 @@ impl App {
         card(ui, |ui| self.off_row(ui));
         if cfg != before {
             *self.rgb.device_mut(&key) = cfg;
-            self.rgb_dirty.insert(self.sel_dev);
+            self.rgb_dirty.insert(dev); // a click in the case may have picked another one
             self.rgb_d.poke();
         }
     }
@@ -342,6 +443,35 @@ impl App {
         if off == self.keep_lights {
             self.keep_lights = !off;
             self.save_prefs();
+        }
+    }
+
+    /// One choice instead of a profile per game.
+    fn follow_card(&mut self, ui: &mut Ui) {
+        use crate::config::Follow;
+        let l = self.lang;
+        let before = self.follow;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.heading(tr(l, "Farbe von selbst", "Automatic color"));
+                    ui.label(dim(match self.follow {
+                        Follow::Off => tr(l, "Das Licht bleibt, wie du es unten einstellst", "The lights stay as you set them below"),
+                        Follow::Game => tr(l, "Läuft ein Spiel, nimmt das Licht seine Farbe an, danach ist alles wie vorher", "While a game runs the lights take its color, afterwards all is as before"),
+                        Follow::Screen => tr(l, "Das Licht nimmt immer die Farbe an, die auf dem Bildschirm überwiegt", "The lights always take the main color of the screen"),
+                    }));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui::segmented(ui, &mut self.follow, &[(Follow::Off, tr(l, "Aus", "Off")), (Follow::Game, tr(l, "Im Spiel", "In games")), (Follow::Screen, tr(l, "Bildschirm", "Screen"))], false);
+                });
+            });
+        });
+        if self.follow != before {
+            self.save_prefs();
+            if self.follow != Follow::Off && !self.demo {
+                crate::follow::start(&self.paths);
+            }
         }
     }
 
@@ -417,13 +547,26 @@ impl App {
     fn case_card(&mut self, ui: &mut Ui, zones: &[ZoneInfo], cfg: &mut crate::config::DeviceCfg) {
         let l = self.lang;
         let lit: Vec<(Place, Light)> = zones.iter().filter_map(|z| Some((cfg.zone(&z.name)?.place?, cfg.light_of(&z.name)))).collect();
+        // Memory, graphics card and cooler with a light of their own are devices of their own, but sit in the same case.
+        let guests: Vec<(Place, u32, Light)> = self.devices.iter().zip(&self.keys).filter_map(|(d, k)| Some((place_of_kind(&d.kind)?, d.index, self.rgb.device(k).map(|c| c.light).unwrap_or_default()))).collect();
+        let lit: Vec<(Place, Light)> = lit.into_iter().chain(guests.iter().map(|g| (g.0, g.2))).collect();
         let place_of = |cfg: &crate::config::DeviceCfg, n: &str| cfg.zone(n).and_then(|z| z.place);
         let sel_place = self.sel_zone.as_ref().and_then(|z| place_of(cfg, z));
-        let (mut pick, mut blink, mut stop) = (None, None, false);
+        let (mut pick, mut blink, mut stop, mut guest) = (None, None, false, None);
+        let aio = self.aio;
         card(ui, |ui| {
             ui.heading(tr(l, "Was willst du beleuchten?", "What do you want to light?"));
             ui.horizontal_top(|ui| {
-                let hit = case_picture(ui, l, &lit, sel_place, self.blink.is_some());
+                let hit = ui
+                    .vertical(|ui| {
+                        let hit = case_picture(ui, l, &lit, self.aio, sel_place, self.blink.is_some());
+                        ui.horizontal(|ui| {
+                            ui.label(dim(tr(l, "CPU-Kühler", "CPU cooler")));
+                            ui::segmented(ui, &mut self.aio, &[(false, tr(l, "Lüfter", "Fan")), (true, tr(l, "Wasser (AIO)", "Water (AIO)"))], false);
+                        });
+                        hit
+                    })
+                    .inner;
                 if let Some(p) = hit {
                     match &self.sel_zone {
                         Some(z) if self.blink.is_some() || sel_place.is_none() => {
@@ -435,6 +578,7 @@ impl App {
                             let here: Vec<&ZoneInfo> = zones.iter().filter(|z| place_of(cfg, &z.name) == Some(p)).collect();
                             let next = here.iter().position(|z| Some(&z.name) == self.sel_zone.as_ref()).map_or(0, |i| i + 1);
                             pick = here.get(next).or(here.first()).map(|z| Some(z.name.clone()));
+                            guest = guests.iter().find(|g| g.0 == p && pick.is_none()).map(|g| g.1);
                         }
                     }
                 }
@@ -477,6 +621,9 @@ impl App {
                 });
             });
         });
+        if self.aio != aio {
+            self.save_prefs();
+        }
         if let Some(p) = pick {
             stop |= self.blink.is_some();
             self.sel_zone = p;
@@ -492,6 +639,9 @@ impl App {
             if let Some(w) = &self.worker {
                 w.send(Cmd::Identify { device: self.sel_dev, zone });
             }
+        }
+        if let Some(d) = guest {
+            (self.sel_dev, self.sel_zone) = (d, None);
         }
     }
 
@@ -517,8 +667,12 @@ impl App {
     fn effect_cards(&mut self, ui: &mut Ui, s: &mut Light) -> bool {
         let l = self.lang;
         let before = *s;
+        let played = self.devices.iter().any(|d| d.index == self.sel_dev && d.played);
         card(ui, |ui| {
             ui.heading(tr(l, "Effekt", "Effect"));
+            if played && s.kind.uses_speed() {
+                ui.label(dim(tr(l, "Diesen Effekt spielt Prismglas ab, auch wenn das Fenster zu ist. Die Effekte der FN-Taste gehen wieder, wenn du Einfarbig oder Aus wählst.", "Prismglas plays this effect, also while its window is closed. The effects of the FN key work again once you pick Solid or Off.")));
+            }
             let gap = 8.0;
             let w = ((ui.available_width() - 4.0 * gap) / 5.0).floor();
             ui.horizontal(|ui| {

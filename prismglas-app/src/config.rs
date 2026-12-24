@@ -563,6 +563,27 @@ impl Widget {
     }
 }
 
+/// What the lights follow by themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Off,
+    /// The game that is running.
+    Game,
+    /// Always what is on the screen.
+    Screen,
+}
+
+impl Follow {
+    pub const ALL: [Follow; 3] = [Follow::Off, Follow::Game, Follow::Screen];
+    fn name(self) -> &'static str {
+        match self {
+            Follow::Off => "off",
+            Follow::Game => "game",
+            Follow::Screen => "screen",
+        }
+    }
+}
+
 /// Settings of the app itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
@@ -576,6 +597,10 @@ pub struct Prefs {
     pub autostart: bool,
     /// The last search found nothing to light: no Lighting tab.
     pub no_lights: bool,
+    /// Water cooling instead of a fan on the processor, for the case picture.
+    pub aio: bool,
+    /// The lights change by themselves. The starter reads this line too.
+    pub follow: Follow,
     /// Version whose news were shown last, empty on the first start.
     pub seen: String,
     /// Control center tiles that are on, top to bottom.
@@ -599,7 +624,7 @@ impl Prefs {
             },
         );
         let seen = t.lines().find_map(|l| l.trim().strip_prefix("seen=")).unwrap_or_default().to_string();
-        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), keep_lights: has("lights_when_off=on"), autostart: !has("autostart=off"), no_lights: has("lights=none"), seen, widgets }
+        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), keep_lights: has("lights_when_off=on"), autostart: !has("autostart=off"), no_lights: has("lights=none"), aio: has("cooler=water"), follow: Follow::ALL.into_iter().find(|f| has(&format!("lights_follow={}", f.name()))).unwrap_or(Follow::Off), seen, widgets }
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let widgets: Vec<&str> = self.widgets.iter().map(|w| w.key()).collect();
@@ -608,7 +633,8 @@ impl Prefs {
         let keep = if self.keep_lights { "on" } else { "off" };
         let autostart = if self.autostart { "on" } else { "off" };
         let lights = if self.no_lights { "none" } else { "on" };
-        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nlights_when_off={keep}\nautostart={autostart}\nlights={lights}\nseen={}\nwidgets={}\n", self.seen, widgets.join(",")))
+        let cooler = if self.aio { "water" } else { "fan" };
+        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nlights_when_off={keep}\nautostart={autostart}\nlights={lights}\ncooler={cooler}\nlights_follow={}\nseen={}\nwidgets={}\n", self.follow.name(), self.seen, widgets.join(",")))
     }
 }
 
@@ -728,15 +754,15 @@ mod tests {
         let d = RgbState::parse("device=A|static\nzone=D_LED1|24").devices.remove(0);
         // default 30 clamped to 20, fixed zone skipped
         assert_eq!(d.sizes_for(&[z("D_LED1", 0, 1024), z("D_LED2", 0, 20), z("LED_C1", 1, 1)]), vec![("D_LED1".to_string(), 24), ("D_LED2".to_string(), 20)]);
-        let dev = |i, n: &str| Device { index: i, name: n.into(), kind: "Other".into(), native_modes: vec![], zone_modes: false };
+        let dev = |i, n: &str| Device { index: i, name: n.into(), kind: "Other".into(), native_modes: vec![], zone_modes: false, played: false };
         assert_eq!(device_keys(&[dev(0, "RAM"), dev(1, "A|B"), dev(2, "RAM")]), ["RAM", "A B", "RAM #2"]);
     }
 
     #[test]
     fn prefs_default_to_english() {
         let p = tmp("prefs");
-        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, keep_lights: false, autostart: true, no_lights: false, seen: String::new(), widgets: Widget::DEFAULT.to_vec() });
-        let g = Prefs { german: true, updates: false, light: true, keep_lights: true, autostart: false, no_lights: true, seen: "0.5.0".into(), widgets: vec![Widget::Network, Widget::Temp] };
+        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, keep_lights: false, autostart: true, no_lights: false, aio: false, follow: Follow::Off, seen: String::new(), widgets: Widget::DEFAULT.to_vec() });
+        let g = Prefs { german: true, updates: false, light: true, keep_lights: true, autostart: false, no_lights: true, aio: true, follow: Follow::Game, seen: "0.5.0".into(), widgets: vec![Widget::Network, Widget::Temp] };
         g.save(&p).unwrap();
         assert_eq!(Prefs::load(&p), g);
     }

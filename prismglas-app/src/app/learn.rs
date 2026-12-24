@@ -89,7 +89,7 @@ fn state(t: Task, s: &Snap, f: &Facts) -> State {
             d if d.full && d.step == Step::Ready && !d.nvidia_silent && d.windows_error.is_none() => State::Done,
             _ => State::Unknown,
         },
-        Task::Dns => match s.way.dns.map(|ip| dns_kind(ip, s.way.vpn.is_some())) {
+        Task::Dns => match s.way.dns.map(|ip| dns_kind(ip, s.way.vpn.is_some(), s.way.dns_near)) {
             _ if s.way.vpn.is_some() => State::Done,
             Some(Dns::Known(_, private)) => is(Some(private)),
             Some(Dns::Router) => State::Open,

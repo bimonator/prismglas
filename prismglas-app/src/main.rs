@@ -1,7 +1,8 @@
 //! Prismglas: one window for the taskbar glass (`config.txt`, read live by the glasleiste DLL) and RGB lighting
 //! (OpenRGB through `prismglas-rgb`). Lives only while the window is open.
 //!   prismglas.exe                       the window
-//!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log)
+//!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log), or stay if the lights follow the game or the screen or a keyboard effect has to be played
+//!   prismglas.exe --follow              only the second half of that
 //!   prismglas.exe --install-drivers IDS|- [NVIDIA INSTALLER] headless, elevated: install these Windows Update drivers and NVIDIA's
 //! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab overview|glas|licht|fans|drivers|settings`,
 //! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
@@ -12,9 +13,11 @@ mod autostart;
 mod config;
 mod fans;
 mod fansvc;
+mod follow;
 mod driverjob;
 mod gpu;
 mod later;
+mod lens;
 mod lightsetup;
 mod rgbwork;
 mod sysinfo;
@@ -41,6 +44,7 @@ fn start_glass() {
 #[derive(Default)]
 struct Args {
     apply: bool,
+    follow: bool,
     demo: bool,
     config: Option<PathBuf>,
     rgb: Option<PathBuf>,
@@ -58,6 +62,7 @@ fn parse_args(args: &[String]) -> Args {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--apply" => a.apply = true,
+            "--follow" => a.follow = true,
             "--demo" => a.demo = true,
             "--test-instance" => a.test_instance = true,
             "--config" => a.config = it.next().map(PathBuf::from),
@@ -120,7 +125,9 @@ fn main() {
             let _ = std::fs::create_dir_all(&p.logs);
             let _ = std::fs::write(p.logs.join("apply.log"), format!("{e}\n"));
         }
-        return;
+    }
+    if a.apply || a.follow {
+        return follow::run(&p);
     }
 
     // Single instance: a second start raises the first window.

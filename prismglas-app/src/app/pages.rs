@@ -77,7 +77,8 @@ impl App {
     /// Above the control center, only when there is something to say.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
         let l = self.lang;
-        if matches!(update::get(&self.update), Update::Available(_) | Update::Installing) {
+        // A new version shows up as the button beside "Home".
+        if update::get(&self.update) == Update::Installing {
             self.update_card(ui);
             ui.add_space(4.0);
         }
@@ -102,7 +103,6 @@ impl App {
                 self.save_prefs();
             }
         }
-        self.update_popup(ui.ctx());
         let d = driverjob::get(&self.driver_job);
         if d.nvidia.is_some() && matches!(d.step, Step::Ready | Step::Downloading | Step::Installing) {
             self.driver_job_card(ui);
@@ -391,10 +391,9 @@ impl App {
         update::check(&self.update, move || ctx.request_repaint());
     }
 
-    /// Once per start, over the Overview. "Later" leaves the card there.
-    fn update_popup(&mut self, ctx: &egui::Context) {
+    pub(super) fn update_popup(&mut self, ctx: &egui::Context) {
         let Update::Available(r) = update::get(&self.update) else { return };
-        if self.update_later {
+        if !self.update_ask {
             return;
         }
         let l = self.lang;
@@ -409,11 +408,11 @@ impl App {
             })
             .inner
         });
-        if go {
+        if go && !self.demo {
             let c = ctx.clone();
             update::install(&self.update, r, self.paths.logs.join("update"), move || c.request_repaint());
         }
-        self.update_later = go || later || closed;
+        self.update_ask = !(go || later || closed);
     }
 
     fn update_card(&mut self, ui: &mut Ui) {
@@ -454,7 +453,7 @@ impl App {
         if check {
             self.check_update(&ctx);
         }
-        if let Some(r) = go {
+        if let Some(r) = go.filter(|_| !self.demo) {
             update::install(&self.update, r, self.paths.logs.join("update"), move || ctx.request_repaint());
         }
     }

@@ -15,7 +15,8 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 ## What you get
 
 - **Glass** for taskbar, Start menu, search, Windows Settings and the tab bar of File Explorer
-- **Lighting** for your motherboard and other devices OpenRGB supports
+- **Lighting** for your motherboard and other devices OpenRGB supports (also PS4 and PS5 controllers), plus the Sharkoon SKILLER SGK25 keyboard, on a picture of your case
+- **Automatic color**: the lights follow the running game or the screen
 - **Fans**: quiet, normal, full power or your own curve, smooth or in steps, following the processor or the warmer graphics card
 - **Drivers**: NVIDIA and Windows Update with one click
 - **Home**: your own tiles for temperatures, load, what fills your drives (with one-click cleanup), network, SSD health and batteries
@@ -37,6 +38,7 @@ Remove it under Settings, Apps. Set everything back to stock Windows with **Orig
 <summary><b>Limits</b></summary>
 
 - Fan control needs a motherboard with an ITE chip (tested: IT8689E) and the free driver [PawnIO](https://pawnio.eu).
+- Automatic color stays in the background while it is on: about 5 MB, plus about 30 MB for the lighting engine while a color from the screen is shown.
 - Not every mouse, keyboard or headset lets other programs control its light.
 - What goes out: a look for updates and drivers, downloads you start, and a ping to 1.1.1.1 for the answer time on the Home tab. No account, no statistics.
 - File Explorer only gets glass in the tab and address bar.

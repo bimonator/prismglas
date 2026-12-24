@@ -126,6 +126,14 @@ pub fn flat_leds(ctrl: &Controller, base: (Effect, u8), own: &[(usize, Effect, u
     out
 }
 
+/// One colour LED by LED in the mode "Direct", which devices never store. None without it.
+pub fn direct(ctrl: &Controller, color: Rgb, brightness: u8) -> Option<Plan> {
+    let idx = find(&ctrl.modes, &["Direct"]).filter(|&i| ctrl.modes[i].flags & FLAG_PER_LED != 0)?;
+    let mut mode = ctrl.modes[idx].clone();
+    mode.color_mode = COLOR_MODE_PER_LED;
+    Some(Plan { mode_index: idx as u32, mode, leds: Some(vec![scale(color, brightness); ctrl.colors.len()]) })
+}
+
 /// Device without zone modes: one per-LED mode (Direct preferred) plus a colour per LED, so zones can differ. None if the device has no per-LED mode.
 pub fn flat_plan(ctrl: &Controller, base: (Effect, u8), own: &[(usize, Effect, u8)]) -> Option<Plan> {
     let per_led = |m: &Mode| m.flags & FLAG_PER_LED != 0;
@@ -167,6 +175,15 @@ mod tests {
             colors: vec![[0; 3]; 3],
             ..Controller::default()
         }
+    }
+
+    #[test]
+    fn often_changing_colours_only_in_direct_mode() {
+        let mut c = ctrl();
+        let p = direct(&c, Rgb(200, 100, 0), 50).unwrap();
+        assert_eq!((p.mode.name.as_str(), p.leds), ("Direct", Some(vec![[100, 50, 0]; 3])));
+        c.modes.remove(0);
+        assert!(direct(&c, Rgb(1, 2, 3), 50).is_none(), "a stored mode would wear the device out");
     }
 
     #[test]

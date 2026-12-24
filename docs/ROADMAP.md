@@ -11,7 +11,7 @@ Fertig seit 0.4: Profile (Spielen, Arbeit, Nacht), Kontrollzentrale mit wählbar
 | 0.5 | **Sicherung**: Einstellungen und Profile als eine Datei speichern und laden | mittel | klein |
 | 0.5 | **Ersteinrichtung** in 3 Klicks (Aussehen, Licht, Lüfter) | hoch für Freunde | mittel |
 | 0.5 | **Autostart-Manager** (an/aus, nichts löschen) | hoch | mittel |
-| 0.5 | **Profil automatisch**, wenn ein Spiel startet | hoch | mittel |
+| fertig | **Lichtfarbe automatisch** nach Spiel oder Bildschirm (statt eines Profils pro Spiel) | hoch | mittel |
 | 0.6 | **Verlauf** für CPU, RAM, Grafikkarte; **Meldungen** bei heißer oder kranker SSD | mittel | mittel |
 | 1.0 | **Öffentlich**: Signatur, Repo öffentlich, Tests auf fremden PCs, Knopf „PC-Bericht kopieren“ | Voraussetzung | Signatur kostet Geld |
 

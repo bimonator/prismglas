@@ -52,7 +52,7 @@ impl Worker {
                 let _ = msg_tx.send(m);
                 repaint();
             };
-            let mgr = match RgbManager::start(&dir).and_then(|m| m.devices().map(|d| (m, d))) {
+            let mut mgr = match RgbManager::start(&dir).and_then(|m| m.devices().map(|d| (m, d))) {
                 Ok((m, d)) => {
                     let zones = d.iter().filter_map(|d| m.zones(d.index).ok().map(|z| (d.index, z))).collect();
                     send(Msg::Ready(sort_devices(d)));
@@ -73,12 +73,24 @@ impl Worker {
                 let cmd = queue.remove(0);
                 // Slider drags queue many commands: only the newest one per device matters.
                 let newer = |d: u32| queue.iter().any(|c| matches!(c, Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if *device == d));
-                let r = match cmd {
-                    Cmd::Quit => break,
-                    Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if newer(device) => continue,
-                    Cmd::Apply { device, cfg } => apply_state(&mgr, device, &cfg),
-                    Cmd::Identify { device, zone } => mgr.identify(device, zone),
+                let run = |mgr: &RgbManager| match &cmd {
+                    Cmd::Apply { device, cfg } => apply_state(mgr, *device, cfg),
+                    Cmd::Identify { device, zone } => mgr.identify(*device, *zone),
+                    Cmd::Quit => Ok(()),
                 };
+                match &cmd {
+                    Cmd::Quit => break,
+                    Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if newer(*device) => continue,
+                    _ => {}
+                }
+                let mut r = run(&mgr);
+                // The server may have been that of the automatic lights, which ended it: once more with an own one.
+                if r.is_err() {
+                    if let Ok(m) = RgbManager::start(&dir) {
+                        mgr = m;
+                        r = run(&mgr);
+                    }
+                }
                 send(Msg::Applied(r.err().map(|e| e.to_string())));
             }
             mgr.stop();

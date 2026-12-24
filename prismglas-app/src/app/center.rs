@@ -3,7 +3,7 @@
 use super::*;
 use crate::config::Widget;
 use prismglas_fan::state::FanState;
-use prismglas_sys::network::{dns_kind, Dns};
+use prismglas_sys::network::{dns_kind, Dns, Link};
 use prismglas_sys::space::{self, Space};
 use std::path::PathBuf;
 
@@ -325,15 +325,25 @@ impl App {
     fn network_card(&self, ui: &mut Ui, s: &Snap) {
         let l = self.lang;
         let n = &s.way;
-        let kind = n.dns.map(|ip| dns_kind(ip, n.vpn.is_some()));
+        let kind = n.dns.map(|ip| dns_kind(ip, n.vpn.is_some(), n.dns_near));
         let dns = match &kind {
             Some(Dns::Router) => tr(l, "dein Router", "your router").into(),
+            Some(Dns::Network) => tr(l, "in deinem Netz", "in your network").into(),
             Some(Dns::Vpn) => tr(l, "vom VPN", "from the VPN").into(),
             Some(Dns::Known(name, _)) => (*name).to_string(),
             _ => n.dns.map_or_else(|| "-".into(), |ip| ip.to_string()),
         };
-        let mut nodes = vec![(if n.wifi { ui::Icon::Wifi } else { ui::Icon::Screen }, tr(l, "Dein PC", "Your PC"), if n.wifi { tr(l, "WLAN", "Wi-Fi").to_string() } else { tr(l, "Kabel", "Cable").into() })];
-        nodes.extend(n.vpn.clone().map(|v| (ui::Icon::Shield, "VPN", v)));
+        if n.adapter.is_empty() {
+            return hint(ui, tr(l, "Netzwerk", "Network"), tr(l, "Kein Internet: kein Kabel steckt und kein WLAN ist verbunden", "No internet: no cable is plugged in and no Wi-Fi is connected"));
+        }
+        let (icon, link) = match n.link {
+            Link::Cable => (ui::Icon::Screen, tr(l, "Kabel", "Cable")),
+            Link::Wifi => (ui::Icon::Wifi, tr(l, "WLAN", "Wi-Fi")),
+            Link::Mobile => (ui::Icon::Wifi, tr(l, "Mobilfunk", "Mobile data")),
+        };
+        let mut nodes = vec![(icon, tr(l, "Dein PC", "Your PC"), link.to_string())];
+        nodes.extend(n.router.map(|ip| (ui::Icon::Router, "Router", ip.to_string())));
+        nodes.push((ui::Icon::Shield, "VPN", n.vpn.clone().unwrap_or_else(|| tr(l, "aus", "off").into())));
         nodes.push((ui::Icon::Book, "DNS", dns));
         nodes.push((ui::Icon::Globe, "Internet", n.ping.map_or_else(|| "-".into(), |p| format!("{p} ms"))));
         card(ui, |ui| {
@@ -348,8 +358,10 @@ impl App {
                 if i > 0 {
                     p.line_segment([c - vec2(w - 28.0, 0.0), c - vec2(28.0, 0.0)], Stroke::new(1.5, ui::w(70)));
                 }
-                p.circle_stroke(c, 20.0, Stroke::new(1.5, ui::w(70)));
-                ui::icon_at(p, c - vec2(12.0, 12.0), 1.0, *icon, ui::text());
+                // Without a VPN the way leads past it.
+                let off = *icon == ui::Icon::Shield && n.vpn.is_none();
+                p.circle_stroke(c, 20.0, Stroke::new(1.5, ui::w(if off { 30 } else { 70 })));
+                ui::icon_at(p, c - vec2(12.0, 12.0), 1.0, *icon, if off { ui::text3() } else { ui::text() });
                 p.text(c + vec2(0.0, 34.0), Align2::CENTER_CENTER, title, FontId::proportional(12.0), ui::text2());
                 let mut job = egui::text::LayoutJob::simple(value.clone(), FontId::proportional(14.0), ui::text(), w - 8.0);
                 (job.wrap.max_rows, job.wrap.break_anywhere) = (1, true);
@@ -484,7 +496,20 @@ impl App {
                         ui.label(egui::RichText::new(name(l, w)).color(if on { ui::text() } else { ui::text3() }));
                     };
                     if on {
-                        ui.dnd_drag_source(egui::Id::unique(("tile", w.key())), i, |ui| ui.horizontal(item));
+                        let id = egui::Id::unique(("tile", w.key()));
+                        ui.dnd_drag_source(id, i, |ui| {
+                            // In the hand it is a piece of glass, the rows below shine through.
+                            let (held, slot) = (ui.ctx().is_being_dragged(id), ui.painter().add(egui::Shape::Noop));
+                            let r = ui.horizontal(|ui| {
+                                item(ui);
+                                if held {
+                                    ui.add_space(96.0);
+                                }
+                            });
+                            if held {
+                                ui.painter().set(slot, ui::frosted(r.response.rect.expand2(vec2(16.0, 8.0)), 20.0));
+                            }
+                        });
                     } else {
                         item(ui);
                     }

@@ -17,7 +17,7 @@ use crate::gpu;
 use crate::later::Later;
 use crate::sysinfo::{Snap, SysWorker};
 use crate::ui::{self, card, dim, muted};
-use crate::update::{Update, UpdateState};
+use crate::update::{self, Update, UpdateState};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
 use prismglas_rgb::{Device, ZoneInfo};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -150,8 +150,8 @@ pub struct App {
     /// Offered drivers the user switched off.
     driver_skip: HashSet<String>,
     update: UpdateState,
-    /// "Later" was clicked in the pop-up.
-    update_later: bool,
+    /// The question whether to install the update is open.
+    update_ask: bool,
     /// Look for a new version when the app opens.
     updates: bool,
     light: bool,
@@ -160,6 +160,9 @@ pub struct App {
     want_start: bool,
     starts: bool,
     no_lights: bool,
+    /// Water cooling in the case picture.
+    aio: bool,
+    follow: config::Follow,
     /// Version whose news were shown, and whether they are open.
     seen: String,
     news: bool,
@@ -203,6 +206,8 @@ fn color_row(ui: &mut Ui, c: &mut [u8; 3]) -> bool {
     ch | ui.color_edit_button_srgb(c).changed()
 }
 
+/// Height of the glass bar with the tabs.
+const BAR_H: f32 = 56.0;
 const SLIDER_W: f32 = 240.0;
 /// Label column width, so sliders and swatches line up in every card.
 const LABEL_W: f32 = 112.0;
@@ -357,6 +362,8 @@ impl App {
             want_start: prefs.autostart,
             starts: demo || crate::autostart::is_on(),
             no_lights: prefs.no_lights,
+            aio: prefs.aio,
+            follow: prefs.follow,
             seen: prefs.seen,
             news: updated,
             space: Later::default(),
@@ -370,8 +377,8 @@ impl App {
             widgets: prefs.widgets,
             editing: false,
             profile: None,
-            update: Arc::new(Mutex::new(Update::Unknown)),
-            update_later: false,
+            update: Arc::new(Mutex::new(if demo { Update::Available(crate::update::Release::demo()) } else { Update::Unknown })),
+            update_ask: false,
             driver_job: driverjob::State::default(),
             driver_skip: HashSet::new(),
             drivers: Later::default(),
@@ -425,6 +432,9 @@ impl App {
     fn flush_rgb(&mut self) {
         self.err = config::save_rgb(&self.paths.rgb, &self.rgb).err().map(|e| format!("{}: {e}", self.paths.rgb.display()));
         self.send_lights();
+        if self.worker.is_some() && !self.demo && crate::follow::moving(&self.rgb).is_some() {
+            crate::follow::start(&self.paths);
+        }
         // No lighting server of our own yet (a profile was picked outside the Lighting tab): the headless run does it.
         if self.worker.is_none() && !self.demo && self.err.is_none() {
             if let Ok(exe) = std::env::current_exe() {
@@ -434,7 +444,7 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, keep_lights: self.keep_lights, autostart: self.want_start, no_lights: self.no_lights, seen: self.seen.clone(), widgets: self.widgets.clone() };
+        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, keep_lights: self.keep_lights, autostart: self.want_start, no_lights: self.no_lights, aio: self.aio, follow: self.follow, seen: self.seen.clone(), widgets: self.widgets.clone() };
         self.err = p.save(&self.paths.prefs).err().map(|e| format!("{}: {e}", self.paths.prefs.display()));
     }
 
@@ -515,7 +525,7 @@ impl App {
 
     fn start_rgb(&mut self, ctx: &egui::Context) {
         if self.demo {
-            let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![], zone_modes: true };
+            let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![], zone_modes: true, played: k == "Keyboard" };
             let z = |i, n: &str, min, max| ZoneInfo { index: i, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
             self.zones.insert(1, vec![z(0, "D_LED1", 0, 1024), z(1, "D_LED2", 0, 1024), z(2, "LED_C1", 1, 1), z(3, "LED_C2", 1, 1)]);
             self.set_devices(vec![d(0, "Demo Keyboard", "Keyboard"), d(1, "B760 GAMING X DDR4", "Motherboard"), d(2, "Demo Mouse", "Mouse")]);
@@ -557,9 +567,11 @@ impl App {
         }
     }
 
-    /// Title left, floating pill tab bar right.
-    fn top_bar(&mut self, ui: &mut Ui) {
+    /// Glass bar over the page: the content scrolls through below it.
+    fn top_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let l = self.lang;
+        ui.interact(bar, ui.scope_id().with("bar"), Sense::click()); // nothing below it can be clicked
+        ui.painter().add(ui::frosted(bar, BAR_H / 2.0));
         let mut tabs = vec![
             (Tab::Overview, tr(l, "Zentrale", "Home")),
             (Tab::Glas, tr(l, "Glas", "Glass")),
@@ -569,17 +581,42 @@ impl App {
             (Tab::Settings, tr(l, "Einstellungen", "Settings")),
         ];
         tabs.retain(|t| t.0 != Tab::Licht || !self.no_lights || self.tab == Tab::Licht);
-        let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0));
-        ui.allocate_rect(row, Sense::hover());
-        ui.painter().text(row.left_center(), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::text());
-        let tw = ui::seg_width(ui, tabs.iter().map(|t| t.1), true);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - tw - 52.0, row.top()), vec2(tw, 40.0))), |ui| {
+        let row = bar.shrink(8.0);
+        let state = update::get(&self.update);
+        let news = if state == Update::Installing { tr(l, "Lädt", "Loading") } else { "Update" };
+        let there = matches!(state, Update::Available(_) | Update::Installing);
+        let news_w = if there { ui::news_width(ui, news) + 8.0 } else { 0.0 };
+        // Narrow window: first the tabs get closer together, then the name goes.
+        let width = |ui: &mut Ui, pad: f32| {
+            ui.spacing_mut().button_padding.x = pad;
+            ui::seg_width(ui, tabs.iter().map(|t| t.1), true)
+        };
+        let place = |ui: &mut Ui, x: f32, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, row.top()), vec2(w, 40.0))), |ui| add(ui));
+        };
+        let right = row.right() - 96.0;
+        let space = right - row.left() - news_w;
+        let tw = ui.scope(|ui| width(ui, 12.0)).inner;
+        let pad = 12.0 - ((tw - space) / (2.0 * tabs.len() as f32)).clamp(0.0, 8.0);
+        let tw = ui.scope(|ui| width(ui, pad)).inner;
+        if space - tw > 104.0 {
+            ui.painter().text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Prismglas", FontId::new(18.0, FontFamily::Name(ui::SEMIBOLD.into())), ui::text());
+        }
+        place(ui, right - tw, tw, &mut |ui| {
+            ui.spacing_mut().button_padding.x = pad;
             ui::segmented(ui, &mut self.tab, &tabs, true);
         });
-        let mut flipped = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(row.right() - 40.0, row.top()), vec2(40.0, 40.0))), |ui| {
-            flipped = ui::theme_button(ui, &mut self.light, tr(l, "Helles Design", "Light mode"));
+        place(ui, right - tw - news_w, news_w.max(8.0), &mut |ui| {
+            ui.add_space(4.0);
+            self.update_ask |= ui::news_pill(ui, there, news) && state != Update::Installing;
         });
+        place(ui, row.right() - 88.0, 40.0, &mut |ui| {
+            if ui::cat_button(ui, tr(l, "Prismglas auf GitHub", "Prismglas on GitHub")) {
+                pages::open_url(&format!("https://github.com/{}", crate::update::REPO));
+            }
+        });
+        let mut flipped = false;
+        place(ui, row.right() - 40.0, 40.0, &mut |ui| flipped = ui::theme_button(ui, &mut self.light, tr(l, "Helles Design", "Light mode")));
         if flipped {
             self.save_prefs();
         }
@@ -837,13 +874,12 @@ impl eframe::App for App {
             let all = ui.max_rect();
             let page = Rect::from_center_size(all.center(), vec2(all.width().min(1440.0), all.height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
-            self.top_bar(ui);
-            ui.add_space(4.0);
-            if let Some(e) = self.err.clone() {
-                ui.colored_label(ui::err(), format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
-            }
             let tab = self.tab;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(tab as u8).auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(BAR_H + 8.0);
+                if let Some(e) = self.err.clone() {
+                    ui.colored_label(ui::err(), format!("{} {e}", tr(self.lang, "Speichern fehlgeschlagen:", "Could not save:")));
+                }
                 ui::enter(ui, "tab", tab as u64, |ui| {
                     ui.push_id(tab as u8, |ui| match tab {
                         Tab::Overview => self.tab_center(ui),
@@ -855,6 +891,7 @@ impl eframe::App for App {
                     });
                 });
             });
+            self.top_bar(ui, Rect::from_min_size(page.min, vec2(page.width(), BAR_H)));
             });
         });
         self.windows(&ctx);
@@ -928,6 +965,7 @@ mod tests {
     #[test]
     fn lighting_by_mouse() {
         use crate::config::{Place, RgbState};
+        const FRONT: &str = "front fans";
         let dir = std::env::temp_dir().join(format!("prismglas-click-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let f = |n: &str| dir.join(n);
@@ -938,7 +976,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         // Widget ids settle in the first frames; a click is press and release in frames of their own.
         let mut run = |app: &mut App, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 1211.0))), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 1500.0))), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
             out.textures_delta.clear();
             out.shapes
@@ -946,33 +984,42 @@ mod tests {
         for _ in 0..3 {
             run(&mut app, vec![]);
         }
-        // Everything below the device tiles keeps its place to the row "Everything".
-        let shapes = run(&mut app, vec![]);
-        let dy = shapes.iter().find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Everything" => Some(t.pos.y + t.galley.size().y / 2.0 - 376.0),
-            _ => None,
-        }).expect("row");
-        let mut click = |app: &mut App, x: f32, y: f32| {
-            let y = y + dy;
-            let b = |pressed| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-            for e in [vec![], vec![egui::Event::PointerMoved(pos2(x, y))], vec![b(true)], vec![b(false)], vec![]] {
+        // Middle of the lowest text that reads `text`, where it is right now.
+        let find = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            }).last().unwrap_or_else(|| panic!("{text} is not there"))
+        };
+        let press = |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape>, at: egui::Pos2| {
+            let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [vec![], vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)], vec![]] {
                 run(app, e);
             }
         };
-        click(&mut app, 592.0, 412.0);
+        let mut click = |app: &mut App, text: &str| {
+            let shapes = run(app, vec![]);
+            let at = match text {
+                FRONT => pos2(24.0 + 16.0 + 346.0, find(&shapes, "What do you want to light?").y + 22.0 + 174.0),
+                _ => find(&shapes, text),
+            };
+            press(app, &mut run, at);
+        };
+        click(&mut app, "D_LED1");
         assert_eq!(app.sel_zone.as_deref(), Some("D_LED1"));
-        click(&mut app, 400.0, 568.0);
+        click(&mut app, "Where is it? Let it blink");
         assert!(app.blink.is_some(), "blinks");
-        click(&mut app, 266.0, 495.0);
+        // The front fans in the picture: they sit left of the list, at its right end and half way down.
+        click(&mut app, FRONT);
         assert!(app.blink.is_none());
         let key = "B760 GAMING X DDR4";
         assert_eq!(app.rgb.device(key).unwrap().zone("D_LED1").unwrap().place, Some(Place::Front));
-        click(&mut app, 772.0, 755.0);
+        click(&mut app, "Rainbow");
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light_of("D_LED1").kind, d.light_of("LED_C1").kind), (Kind::Rainbow, Kind::Static), "only this connector");
-        click(&mut app, 592.0, 376.0);
+        click(&mut app, "Everything");
         assert_eq!(app.sel_zone, None);
-        click(&mut app, 80.0, 755.0);
+        click(&mut app, "Off");
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light.kind, d.light_of("D_LED1").kind), (Kind::Off, Kind::Off), "everything means everything");
         app.flush_rgb();
@@ -1020,7 +1067,7 @@ mod tests {
         }
         assert_eq!(app.widgets, [Widget::Temp, Widget::Cpu, Widget::Profiles]);
         assert_eq!(Prefs::load(&f("app.txt")).widgets, app.widgets, "saved at once");
-        let at = pos2(896.0, 36.0);
+        let at = pos2(888.0, 44.0);
         for e in [vec![mv(at)], vec![b(at, true)], vec![b(at, false)], vec![]] {
             run(&mut app, e);
         }

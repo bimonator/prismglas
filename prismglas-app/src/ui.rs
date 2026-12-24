@@ -1,12 +1,14 @@
 //! Look of the app: Windows 11 acrylic window, iOS 26 feel, calm graphite chrome with one blue accent.
 //! Design rules after unslop by Damir Sokolovsky (CC BY 4.0): 4 px grid, one neutral ramp, three text roles,
 //! hairlines instead of glows, nested radii, one ease-out curve (<= 200 ms, only on state changes). Nothing loops except the skeleton while something loads.
+//! By the owner's wish: glass surfaces really bend and frost what lies below them (`lens.rs`), and controls wiggle once when the pointer arrives.
 //! Everything is painted by hand on a semi-transparent window; egui repaints only while an animation runs.
 
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Mesh, Painter,
     Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, Ui,
 };
+use crate::lens::{self, Lens};
 use crate::fans::{curve_percent, drag_point, step_percent, Curve, MIN_PCT, T_MAX, T_MIN};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
@@ -198,6 +200,49 @@ fn hand(ui: &Ui, r: &Response) {
     }
 }
 
+/// Windows' own switch "Animation effects": off = nothing wiggles.
+fn calm() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    static CALM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CALM.get_or_init(|| {
+        let mut on = windows::core::BOOL(1);
+        // SAFETY: the query writes one BOOL.
+        let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        !on.as_bool()
+    })
+}
+
+/// -1..1, swings out once after the pointer arrived, else 0.
+fn wiggle(ui: &Ui, r: &Response) -> f32 {
+    let (id, now, over) = (r.id.with("wiggle"), ui.input(|i| i.time), r.hovered() && ui.is_enabled());
+    let (was, mut since) = ui.data(|d| d.get_temp(id)).unwrap_or((false, f64::NEG_INFINITY));
+    if over != was {
+        since = if over { now } else { since };
+        ui.data_mut(|d| d.insert_temp(id, (over, since)));
+    }
+    let t = (now - since) as f32 / 0.5;
+    if t >= 1.0 || calm() {
+        return 0.0;
+    }
+    ui.ctx().request_repaint();
+    (t * std::f32::consts::TAU * 2.5).sin() * (1.0 - t).powi(2)
+}
+
+/// Text around `c`, turned by `angle`.
+fn tilted(p: &Painter, c: egui::Pos2, g: Arc<egui::Galley>, col: Color32, angle: f32) {
+    p.add(egui::epaint::TextShape::new(c - g.size() / 2.0, g, col).with_angle_and_anchor(angle, Align2::CENTER_CENTER));
+}
+
+/// Frosted glass over whatever was painted before it.
+pub fn frosted(rect: Rect, radius: f32) -> Shape {
+    lens::shape(rect, Lens { radius, blur: 14.0, rim: 14.0, tint: mix(Color32::from_rgba_unmultiplied(26, 27, 32, 120), Color32::from_rgba_unmultiplied(250, 250, 253, 120)) })
+}
+
+/// Clear glass that slides over labels: only its rim bends them.
+fn clear_glass(rect: Rect) -> Shape {
+    lens::shape(rect, Lens { radius: rect.height() / 2.0, blur: 0.0, rim: rect.height() * 0.2, tint: Color32::TRANSPARENT })
+}
+
 /// Eased 0..1 animation toward `v`: the one curve used everywhere (ease-out).
 fn anim(ui: &Ui, id: egui::Id, v: bool, secs: f32) -> f32 {
     ui.ctx().animate_bool_with_time_and_easing(id, v, secs, egui::emath::easing::cubic_out)
@@ -328,7 +373,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     let p = ui.painter();
     p.rect_filled(r, 12, w(40).lerp_to_gamma(on_col, t));
     p.rect_stroke(r, 12, Stroke::new(1.0, w(23)), StrokeKind::Inside);
-    knob(p, pos2(r.left() + 12.0 + 20.0 * t, r.center().y), 10.0);
+    knob(p, pos2(r.left() + 12.0 + 20.0 * t + 2.0 * wiggle(ui, &resp), r.center().y), 10.0);
     focus_ring(p, &resp, rect, 12.0);
     resp
 }
@@ -375,8 +420,10 @@ pub fn slider(ui: &mut Ui, v: &mut u8, width: f32) -> Response {
 }
 
 /// (height, segment widths) of a segmented control.
+/// The button padding decides how wide the segments are.
 fn seg_dims<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>, big: bool) -> (f32, Vec<f32>) {
-    let ws = labels.map(|l| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(14.0), text()).size().x.ceil() + 32.0).collect();
+    let pad = 2.0 * ui.spacing().button_padding.x + 8.0;
+    let ws = labels.map(|l| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(14.0), text()).size().x.ceil() + pad).collect();
     (if big { 40.0 } else { 32.0 }, ws)
 }
 
@@ -425,15 +472,20 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     let thumb = Rect::from_min_size(pos2(tx, rect.top() + 4.0), vec2(tw, ih));
     let enabled = ui.is_enabled();
     let p = ui.painter();
-    p.rect_filled(rect, h / 2.0, mix(Color32::from_black_alpha(56), Color32::from_black_alpha(16)));
-    p.rect_stroke(rect, h / 2.0, Stroke::new(1.0, w(23)), StrokeKind::Inside);
-    p.rect_filled(thumb, ih / 2.0, mix(Color32::from_white_alpha(if enabled { 36 } else { 22 }), Color32::WHITE));
-    p.rect_stroke(thumb, ih / 2.0, Stroke::new(1.0, mix(Color32::from_white_alpha(46), Color32::from_black_alpha(24))), StrokeKind::Inside);
+    // The tab bar already lies on glass.
+    if !big {
+        p.rect_filled(rect, h / 2.0, mix(Color32::from_black_alpha(56), Color32::from_black_alpha(16)));
+        p.rect_stroke(rect, h / 2.0, Stroke::new(1.0, w(23)), StrokeKind::Inside);
+    }
+    p.rect_filled(thumb, ih / 2.0, mix(Color32::from_white_alpha(if enabled { 30 } else { 16 }), Color32::from_white_alpha(200)));
     for (i, (_, label)) in items.iter().enumerate() {
         let k = ks[i].max(if resps[i].hovered() && enabled { 0.5 } else { 0.0 });
-        p.text(segs[i].center(), Align2::CENTER_CENTER, label, FontId::proportional(14.0), text2().lerp_to_gamma(text(), k));
+        let col = text2().lerp_to_gamma(text(), k);
+        tilted(p, segs[i].center(), p.layout_no_wrap((*label).into(), FontId::proportional(14.0), col), col, 0.10 * wiggle(ui, &resps[i]));
         focus_ring(p, &resps[i], segs[i], ih / 2.0);
     }
+    // On top of the labels: they bend while it slides over them.
+    p.add(clear_glass(thumb));
     changed
 }
 
@@ -444,12 +496,13 @@ pub fn pill_button(ui: &mut Ui, text: &str, primary: bool, min_w: f32) -> Respon
     let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(min_w), 32.0), Sense::click());
     hand(ui, &resp);
     let hov = anim(ui, resp.id, resp.hovered(), FAST);
-    let r = pressed(ui, &resp, rect, 2.0);
+    let sway = wiggle(ui, &resp);
+    let r = pressed(ui, &resp, rect, 2.0).translate(vec2(1.5 * sway, 0.0));
     let fill = if primary { ACCENT.lerp_to_gamma(Color32::BLACK, hov * 0.12) } else { w(20 + (hov * 14.0) as u8) };
     let p = ui.painter();
     p.rect_filled(r, 10, fill);
     p.rect_stroke(r, 10, Stroke::new(1.0, w(if primary { 40 } else { 28 })), StrokeKind::Inside);
-    p.galley(r.center() - g.size() / 2.0, g, col);
+    tilted(p, r.center(), g, col, 0.05 * sway);
     focus_ring(p, &resp, rect, 10.0);
     resp
 }
@@ -459,7 +512,7 @@ pub fn swatch(ui: &mut Ui, c: [u8; 3], selected: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
     hand(ui, &resp);
     let t = anim(ui, resp.id, selected, ANIM);
-    let r = if resp.is_pointer_button_down_on() { 9.0 } else { 10.0 };
+    let r = if resp.is_pointer_button_down_on() { 9.0 } else { 10.0 + 1.5 * wiggle(ui, &resp) };
     let en = ui.is_enabled();
     let p = ui.painter();
     p.circle_filled(rect.center(), r, Color32::from_rgb(c[0], c[1], c[2]));
@@ -479,7 +532,7 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     hand(ui, &resp);
     let t = anim(ui, resp.id.with("s"), sel, ANIM);
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
-    let r = pressed(ui, &resp, rect, 3.0);
+    let r = pressed(ui, &resp, rect, 3.0).translate(vec2(2.0 * wiggle(ui, &resp), 0.0));
     let p = ui.painter();
     p.rect_filled(r, rad, w(12 + (hv * 8.0) as u8 + (t * 4.0) as u8));
     p.rect_stroke(r, rad, Stroke::new(1.0, w(23)), StrokeKind::Inside);
@@ -516,7 +569,7 @@ pub fn theme_button(ui: &mut Ui, light_on: &mut bool, label: &str) -> bool {
     let t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("m"), *light_on, 0.45, egui::emath::easing::cubic_in_out);
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
     let r = pressed(ui, &resp, rect, 3.0);
-    let (c, k) = (r.center(), r.width() / 40.0);
+    let (c, k) = (r.center() + vec2(1.5 * wiggle(ui, &resp), 0.0), r.width() / 40.0);
     let p = ui.painter();
     p.circle_filled(c, r.width() / 2.0, w(14 + (hv * 14.0) as u8));
     p.circle_stroke(c, r.width() / 2.0, Stroke::new(1.0, w(23)));
@@ -557,6 +610,73 @@ pub fn theme_button(ui: &mut Ui, light_on: &mut bool, label: &str) -> bool {
     resp.clicked()
 }
 
+/// Round button with a cat like the one of GitHub. While the pointer is on it, it opens its eyes, blinks and wags its tail.
+pub fn cat_button(ui: &mut Ui, label: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+    hand(ui, &resp);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hv = anim(ui, resp.id.with("h"), resp.hovered(), ANIM);
+    let awake = hv * f32::from(u8::from(!calm()));
+    let time = ui.input(|i| i.time) as f32;
+    if awake > 0.0 {
+        ui.ctx().request_repaint();
+    }
+    let sway = wiggle(ui, &resp);
+    let r = pressed(ui, &resp, rect, 3.0);
+    let (c, k, p) = (r.center(), r.width() / 40.0, ui.painter());
+    p.circle_filled(c, r.width() / 2.0, w(14 + (hv * 14.0) as u8));
+    p.circle_stroke(c, r.width() / 2.0, Stroke::new(1.0, w(23)));
+    let col = text2().lerp_to_gamma(mix(Color32::WHITE, Color32::BLACK), hv);
+    // The head leans, the body stays.
+    let lean = egui::emath::Rot2::from_angle(0.16 * sway + 0.05 * awake * (time * 3.0).sin());
+    let neck = vec2(0.0, 4.0);
+    let head = |x: f32, y: f32| c + (lean * (vec2(x, y) - neck) + neck) * k;
+    let tail: Vec<_> = (0..=10).map(|i| i as f32 / 10.0).map(|t| c + vec2(-4.0 - 8.5 * t, 11.0 - 1.0 * t - (5.0 + 2.5 * awake * (time * 9.0).sin()) * t * t) * k).collect();
+    p.add(Shape::line(tail, Stroke::new(2.6 * k, col)));
+    p.add(Shape::convex_polygon([(-3.6, 4.0), (3.6, 4.0), (5.2, 13.6), (-5.2, 13.6)].map(|q| c + vec2(q.0, q.1) * k).to_vec(), col, Stroke::NONE));
+    for s in [-1.0, 1.0] {
+        p.add(Shape::convex_polygon(vec![head(s * 9.4, -11.6 - 0.8 * awake), head(s * 9.6, -2.0), head(s * 2.6, -8.0)], col, Stroke::new(1.0, col)));
+    }
+    p.add(Shape::convex_polygon((0..36).map(|i| i as f32 * std::f32::consts::TAU / 36.0).map(|a| head(10.4 * a.cos(), -1.4 + 7.8 * a.sin())).collect(), col, Stroke::NONE));
+    // Asleep two lines, awake two eyes that blink every two seconds.
+    let open = hv * if awake > 0.0 && (time / 2.0).fract() > 0.93 { 0.1 } else { 1.0 };
+    let eye = mix(Color32::from_rgb(30, 31, 36), Color32::from_rgb(250, 250, 252));
+    for s in [-1.0, 1.0] {
+        p.add(Shape::convex_polygon((0..16).map(|i| i as f32 * std::f32::consts::TAU / 16.0).map(|a| head(s * 4.6 + 1.7 * a.cos(), 0.2 + (0.5 + 2.2 * open) * a.sin())).collect(), eye, Stroke::NONE));
+    }
+    focus_ring(p, &resp, rect, 20.0);
+    resp.on_hover_text(label).clicked()
+}
+
+/// Pill with the accent as its outline that pops up once `there`; takes no space before. True when clicked.
+pub fn news_pill(ui: &mut Ui, there: bool, text: &str) -> bool {
+    let t = ui.ctx().animate_bool_with_time_and_easing(ui.scope_id().with("news"), there, 0.45, if calm() { egui::emath::easing::cubic_out } else { egui::emath::easing::back_out });
+    if t <= 0.01 {
+        return false;
+    }
+    let col = self::text();
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(14.0), col);
+    let (rect, resp) = ui.allocate_exact_size(vec2(news_width(ui, text), 32.0), Sense::click());
+    hand(ui, &resp);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
+    let sway = wiggle(ui, &resp);
+    let r = Rect::from_center_size(rect.center(), pressed(ui, &resp, rect, 2.0).size() * t).translate(vec2(1.5 * sway, 0.0));
+    let p = ui.painter();
+    p.rect_filled(r, 16, ACCENT.gamma_multiply(0.18 + 0.30 * hv));
+    p.rect_stroke(r, 16, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    if t > 0.7 {
+        icon_at(p, r.left_center() + vec2(10.0, -9.0 + 2.0 * sway.abs()), 0.75, Icon::Download, col);
+        p.galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, col);
+    }
+    focus_ring(p, &resp, rect, 16.0);
+    resp.clicked()
+}
+
+pub fn news_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(14.0), Color32::WHITE).size().x.ceil() + 48.0
+}
+
 /// Line icons, drawn on a 24 x 24 grid.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -581,6 +701,12 @@ pub enum Icon {
     Bulb,
     Game,
     Book,
+    Folder,
+    Gear,
+    Search,
+    Start,
+    Taskbar,
+    Router,
 }
 
 pub fn icon(ui: &mut Ui, i: Icon, c: Color32) {
@@ -712,6 +838,39 @@ pub fn icon_at(p: &Painter, min: egui::Pos2, k: f32, i: Icon, c: Color32) {
             line(&[(8.6, 14.5), (9.5, 17.5), (14.5, 17.5), (15.4, 14.5)]);
             line(&[(10.0, 20.5), (14.0, 20.5)]);
         }
+        Icon::Router => {
+            frame(3.0, 13.0, 18.0, 6.5, 2.0);
+            line(&[(7.0, 13.0), (7.0, 5.5)]);
+            line(&[(17.0, 13.0), (17.0, 5.5)]);
+            for x in [7.0, 10.5] {
+                p.circle_filled(at(x, 16.2), 1.0 * k, c);
+            }
+        }
+        Icon::Folder => line(&[(3.0, 18.5), (3.0, 6.0), (9.0, 6.0), (11.0, 8.5), (21.0, 8.5), (21.0, 18.5), (3.0, 18.5)]),
+        Icon::Gear => {
+            p.circle_stroke(at(12.0, 12.0), 3.0 * k, s);
+            p.circle_stroke(at(12.0, 12.0), 6.5 * k, s);
+            for i in 0..8 {
+                let v = egui::Vec2::angled(std::f32::consts::FRAC_PI_4 * i as f32);
+                p.line_segment([at(12.0, 12.0) + v * 6.5 * k, at(12.0, 12.0) + v * 9.5 * k], Stroke::new(3.0 * k, c));
+            }
+        }
+        Icon::Search => {
+            p.circle_stroke(at(10.5, 10.5), 6.5 * k, s);
+            line(&[(15.2, 15.2), (20.5, 20.5)]);
+        }
+        Icon::Start => {
+            for (x, y) in [(4.0, 4.0), (13.0, 4.0), (4.0, 13.0), (13.0, 13.0)] {
+                frame(x, y, 7.0, 7.0, 1.0);
+            }
+        }
+        Icon::Taskbar => {
+            frame(2.5, 4.0, 19.0, 16.0, 2.0);
+            line(&[(2.5, 15.5), (21.5, 15.5)]);
+            for x in [9.0, 12.0, 15.0] {
+                p.circle_filled(at(x, 17.8), 0.9 * k, c);
+            }
+        }
         Icon::Game => {
             frame(2.5, 7.0, 19.0, 11.0, 5.5);
             line(&[(8.0, 10.2), (8.0, 14.8)]);
@@ -807,10 +966,12 @@ pub fn flow(ui: &mut Ui, n: usize, mut add: impl FnMut(&mut Ui, usize)) {
 
 /// Question or explanation above everything else. true = closed with Esc or a click beside it.
 pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
-    let frame = Frame::new().fill(ctx.global_style().visuals.window_fill).corner_radius(16.0).inner_margin(24.0).stroke(Stroke::new(1.0, w(24)));
-    let m = egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
+    let m = egui::Modal::new(egui::Id::unique(id)).frame(Frame::new().inner_margin(24.0)).show(ctx, |ui| {
+        let slot = ui.painter().add(Shape::Noop);
         ui.set_width(width);
-        enter(ui, "in", 1, add)
+        let out = enter(ui, "in", 1, add);
+        ui.painter().set(slot, frosted(ui.min_rect().expand(24.0), 20.0));
+        out
     });
     let close = m.should_close();
     (m.inner, close)

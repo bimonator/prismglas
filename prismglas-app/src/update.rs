@@ -21,6 +21,11 @@ pub struct Release {
 }
 
 impl Release {
+    /// For pictures and tests; `--demo` never downloads anything.
+    pub fn demo() -> Release {
+        Release { tag: "v9.9.9".into(), sha256: String::new() }
+    }
+
     pub fn version(&self) -> &str {
         self.tag.trim_start_matches('v')
     }

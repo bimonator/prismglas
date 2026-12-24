@@ -6,5 +6,6 @@ pub mod games;
 pub mod network;
 pub mod picture;
 pub mod rivals;
+pub mod screen;
 pub mod space;
 pub mod stats;

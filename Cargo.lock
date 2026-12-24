@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "prismglas-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "prismglas-fan",
@@ -1467,6 +1467,9 @@ dependencies = [
 [[package]]
 name = "prismglas-rgb"
 version = "0.1.0"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "prismglas-sys"

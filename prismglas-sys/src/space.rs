@@ -77,8 +77,9 @@ fn temp_dir() -> Option<PathBuf> {
 
 /// Takes its time (a full look at the big folders): call it on a thread of its own.
 pub fn scan(drives: &[(char, u64, u64)]) -> Space {
+    let games = &crate::games::folders();
     let mut out = std::thread::scope(|s| {
-        let jobs: Vec<_> = drives.iter().map(|d| s.spawn(|| scan_drive(*d))).collect();
+        let jobs: Vec<_> = drives.iter().map(|d| s.spawn(|| scan_drive(*d, games))).collect();
         jobs.into_iter().filter_map(|j| j.join().ok()).fold(Space::default(), |mut a, b| {
             a.drives.extend(b.drives);
             a.files.extend(b.files);
@@ -92,7 +93,8 @@ pub fn scan(drives: &[(char, u64, u64)]) -> Space {
     out
 }
 
-fn scan_drive((c, free, total): (char, u64, u64)) -> Space {
+/// `games` = folders the shops named, in lower case.
+fn scan_drive((c, free, total): (char, u64, u64), games: &[PathBuf]) -> Space {
     let mut out = Space::default();
     let mut p = [0u64; 8];
     let root = PathBuf::from(format!("{c}:\\"));
@@ -100,17 +102,29 @@ fn scan_drive((c, free, total): (char, u64, u64)) -> Space {
     if let Some(w) = env("SystemRoot").filter(on) {
         p[0] = size(&w) + ["pagefile.sys", "hiberfil.sys", "swapfile.sys"].iter().filter_map(|f| root_file(&root, f)).sum::<u64>();
     }
-    for g in ["SteamLibrary", "Steam", "Epic Games", "XboxGames", "Riot Games", "Games", "GOG Games"] {
-        p[2] += size(&root.join(g));
+    // What the shops say, and folders with the usual names for everything else.
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let named: Vec<PathBuf> = NAMES.iter().map(|g| lower(&root.join(g))).collect();
+    let mut own: Vec<PathBuf> = named.iter().chain(games.iter().filter(|g| on(g))).cloned().collect();
+    let all = own.clone();
+    own.retain(|p| !all.iter().any(|o| o != p && p.starts_with(o)));
+    // Those inside a folder that is looked through below are sorted out there.
+    let user_dir = env("USERPROFILE").map(|u| lower(&u)).unwrap_or_default();
+    let walked = |g: &PathBuf| ["program files", "program files (x86)", "programdata"].iter().any(|d| g.starts_with(root.join(d).to_string_lossy().to_lowercase())) || g.starts_with(&user_dir);
+    let (inside, outside): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(walked);
+    for g in &outside {
+        p[2] += size(g);
     }
+    let shop = |path: &Path| !inside.is_empty() && { let l = lower(path); inside.iter().any(|g| l.starts_with(g)) };
     for d in ["Program Files", "Program Files (x86)", "ProgramData"] {
-        walk(&root.join(d), &mut |path, n, _| p[if is_game(path) { 2 } else { 1 }] += n);
+        walk(&root.join(d), &mut |path, n, _| p[if is_game(path) || shop(path) { 2 } else { 1 }] += n);
     }
     if let Some(user) = env("USERPROFILE").filter(on) {
         let (now, temp) = (SystemTime::now(), temp_dir().unwrap_or_default());
         walk(&user, &mut |path, n, date| {
             let below = path.strip_prefix(&user).ok().and_then(|x| x.components().next()).map(|x| x.as_os_str().to_ascii_lowercase()).unwrap_or_default();
             let part = match below.to_str() {
+                _ if shop(path) => 2,
                 Some("appdata") if path.starts_with(&temp) => {
                     out.temp += if old(now, date) { n } else { 0 };
                     5
@@ -131,6 +145,9 @@ fn scan_drive((c, free, total): (char, u64, u64)) -> Space {
     out.drives.push((c, p));
     out
 }
+
+/// Usual names of game folders right on a drive.
+const NAMES: [&str; 11] = ["SteamLibrary", "Steam", "Epic Games", "XboxGames", "Riot Games", "Games", "Spiele", "GOG Games", "EA Games", "Origin Games", "Ubisoft"];
 
 /// Game shops that install below `Program Files`.
 fn is_game(p: &Path) -> bool {
@@ -194,11 +211,14 @@ fn clean_dir(dir: &Path, now: SystemTime) {
     }
 }
 
+const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+/// Where installed programs are listed.
+pub(crate) const UNINSTALL: [(HKEY, &str); 3] = [(HKEY_LOCAL_MACHINE, KEY), (HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"), (HKEY_CURRENT_USER, KEY)];
+
 /// Installed programs by the size they report themselves.
 fn programs() -> Vec<(String, u64)> {
-    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     let mut v: Vec<(String, u64)> = Vec::new();
-    for (root, key) in [(HKEY_LOCAL_MACHINE, KEY), (HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"), (HKEY_CURRENT_USER, KEY)] {
+    for (root, key) in UNINSTALL {
         for sub in subkeys(root, key) {
             let path = format!("{key}\\{sub}");
             let (mut kb, mut len) = (0u32, 4u32);
@@ -216,7 +236,7 @@ fn programs() -> Vec<(String, u64)> {
     v
 }
 
-fn subkeys(root: HKEY, path: &str) -> Vec<String> {
+pub(crate) fn subkeys(root: HKEY, path: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut k = HKEY::default();
     // SAFETY: the key is closed; the name buffer has the documented maximum length.

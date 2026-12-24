@@ -223,7 +223,25 @@ Since protocol 6 every zone has its own mode list (`UPDATEZONEMODE` 1103), on RG
 unique id, not index. A device-wide mode does not clear zone modes: zones without an own look are reset with mode index -1 first.
 `lights.txt`: `device=<name>|<effect>|<RRGGBB>|<speed>|<brightness>`, `zone=<name>|<leds>|<place>|<own look or empty>`; "#2" = second device of that name.
 Without it the app reads `rgb.json` of version 0.1. The board cannot know where a strip is, so the user places it (`identify` blinks one zone).
-Not supported here: Sharkoon Skiller SGK25 (258A:0049, id shared by many keyboards; wrong commands could damage it, so no own protocol).
+**Sharkoon SKILLER SGK25** (258A:0049, `prismglas-rgb/src/keyboard.rs`): the id is shared by many keyboards and wrong *settings* reports (5 and 6) destroy some of
+them. Only feature report 8 is sent, the live picture of the LEDs (126 x RGB, not stored), and only to a keyboard that names itself so and declares exactly this
+report. Written after two open projects for sister models; tried on the real keyboard on 24.12.2026: a single picture is lost while an effect of its own runs, 20 in a row (50 ms apart) stay, after that single ones are enough. The device is opened once, asking for its name before every picture failed now and then. FN + right arrow brings its own effects back. It appears as device 1000 behind those of the server and shows
+only still pictures by itself (`Device::played`). Breathing, color cycle and rainbow are played by the background process (`follow.rs`, 20 pictures a second, `--follow`, or `--apply` stays);
+it reads `lights.txt` twice a second, waits while the automatic color is on, and ends itself once the effect no longer moves. Watched on the real keyboard on 24.12.2026: smooth, typing unaffected.
+
+## Automatic colour (`prismglas-app/src/follow.rs`)
+`lights_follow=off|game|screen` in app.txt. `--apply` (at login) stays as a background process if it is on, the window starts `--follow`; a mutex keeps it single, it
+ends itself when the switch is off. Game: Steam's `RunningAppID` and the main colour of the cover, set once, then the server ends. Other shops and "screen": GDI copy
+of the main screen in 96 x 54 once a second, sent through "Direct" only (`RgbManager::paint`), because other modes may be stored in the device. Exclusive full
+screen can come out black, then the last colour stays. Measured: about 0.5 % of one core, 3 MB private.
+
+## Glass inside the window (`prismglas-app/src/lens.rs`)
+A paint callback copies the framebuffer below a surface into a texture (`glCopyTexImage2D`), a shader bends it at the rim, blurs and tints it. Used for the tab bar,
+the selection of segmented controls, pop-ups and a dragged tile. Without GLSL 1.30 a plain surface is drawn. `ui::wiggle` follows Windows' switch "Animation effects".
+
+## What counts as a game (`games::folders`)
+Steam's `libraryfolders.vdf`, Epic's manifests, the registry of GOG and Ubisoft, uninstall entries of Blizzard, Riot, EA and Rockstar, `.GamingRoot` of the Xbox app,
+and folders with the usual names right on a drive (`NAMES` in space.rs). Only used to add up sizes and to recognize a running game, nothing is deleted there.
 
 ## Overview and drivers (`prismglas-sys`)
 NVMe health log through `IOCTL_STORAGE_QUERY_PROPERTY` with access 0: no administrator rights. SATA SMART would need them, so only the temperature.

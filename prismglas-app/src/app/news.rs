@@ -5,12 +5,12 @@ use crate::update::{REPO, VERSION};
 use prismglas_sys::drivers::pct;
 
 const NEWS: [(ui::Icon, &str, &str); 6] = [
-    (ui::Icon::Power, "Licht aus, wenn der PC aus ist", "Lights off while the PC is off"),
-    (ui::Icon::Disk, "Sieh, was deinen Speicher füllt, und räum mit einem Klick auf", "See what fills your drives and clean up in one click"),
-    (ui::Icon::Game, "Spiele starten mit eigenem Licht und voller Kühlung", "Start games with their own light and full cooling"),
-    (ui::Icon::Fan, "Beste Lüfterkurve für deinen PC", "Best fan curve for your PC"),
-    (ui::Icon::Book, "Kurze Aufgaben holen mehr aus deinem PC", "Short tasks get more out of your PC"),
-    (ui::Icon::Bug, "Fehler direkt aus der App melden", "Report bugs right from the app"),
+    (ui::Icon::Fan, "Dein PC-Gehäuse als Bild, mit Lüfter oder Wasserkühlung", "Your PC case as a picture, with fan or water cooling"),
+    (ui::Icon::Game, "Das Licht folgt von selbst dem Spiel oder dem Bildschirm", "The lights follow the game or the screen by themselves"),
+    (ui::Icon::Bulb, "Farben und Effekte für die Sharkoon SKILLER SGK25 übers Kabel", "Colors and effects for the Sharkoon SKILLER SGK25 over the cable"),
+    (ui::Icon::Screen, "Echtes Glas: was darunter liegt, schimmert durch", "Real glass: what lies below shines through"),
+    (ui::Icon::Taskbar, "Die Glas-Seite erklärt, was welches Fenster ist", "The Glass page explains which window is which"),
+    (ui::Icon::Disk, "Spiele aller großen Shops werden auf jedem Laufwerk erkannt", "Games of all big shops are recognized on every drive"),
 ];
 
 /// Windows cuts longer addresses.
@@ -50,6 +50,7 @@ impl App {
     /// Everything that opens above the page.
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         self.news_window(ctx);
+        self.update_popup(ctx);
         self.clean_window(ctx);
         self.task_window(ctx);
         self.game_window(ctx);
