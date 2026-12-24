@@ -346,6 +346,49 @@ pub fn support_url(b: &Board) -> String {
     }
 }
 
+/// (year, month)
+pub fn today() -> (i32, i32) {
+    // SAFETY: no arguments.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (i32::from(t.wYear), i32::from(t.wMonth))
+}
+
+/// The page with the BIOS versions of exactly this board. `None` = no known pattern (ready-made PCs, laptops, other makers).
+pub fn bios_url(b: &Board) -> Option<String> {
+    let maker = b.maker.to_ascii_lowercase();
+    // "PRO B760-P DDR4 II (MS-7D98)": the part in brackets is not in the address.
+    let model = b.model.split('(').next().unwrap_or_default().trim();
+    if model.is_empty() {
+        return None;
+    }
+    let dashes = pct(&model.split_whitespace().collect::<Vec<_>>().join("-"));
+    if maker.contains("gigabyte") {
+        // shortcut: revision 1.0, the boards themselves mostly say "x.x". Later ones are listed on the same page.
+        Some(format!("https://www.gigabyte.com/Motherboard/{dashes}-rev-10/support#support-dl-bios"))
+    } else if maker.contains("asus") {
+        Some(format!("https://www.asus.com/supportonly/{}/helpdesk_bios/", pct(&model.to_ascii_lowercase())))
+    } else if maker.contains("micro-star") || maker.contains("msi") {
+        Some(format!("https://www.msi.com/Motherboard/{dashes}/support#bios"))
+    } else if maker.contains("asrock") {
+        let amd = machine().0.to_ascii_lowercase().contains("amd");
+        Some(format!("https://www.asrock.com/mb/{}/{}/index.asp#BIOS", if amd { "AMD" } else { "Intel" }, pct(model)))
+    } else {
+        None
+    }
+}
+
+/// Name of the update tool inside the BIOS.
+pub fn flash_tool(b: &Board) -> &'static str {
+    let maker = b.maker.to_ascii_lowercase();
+    match () {
+        _ if maker.contains("gigabyte") => "Q-Flash",
+        _ if maker.contains("asus") => "EZ Flash",
+        _ if maker.contains("micro-star") || maker.contains("msi") => "M-Flash",
+        _ if maker.contains("asrock") => "Instant Flash",
+        _ => "BIOS Update",
+    }
+}
+
 /// Where a driver comes from: (whose site, address). Everything without a page of its own is on the board maker's.
 pub fn source(d: &Driver, b: &Board) -> (String, String) {
     let maker = d.maker.to_ascii_lowercase();
@@ -408,6 +451,12 @@ mod tests {
         assert_eq!(pct("B650 AORUS/é"), "B650%20AORUS%2F%C3%A9");
         let b = Board { maker: "Gigabyte Technology Co., Ltd.".into(), model: "B650 GAMING X".into(), ..Default::default() };
         assert_eq!(support_url(&b), "https://www.gigabyte.com/Search?kw=B650%20GAMING%20X");
+        let bios = |maker: &str, model: &str| bios_url(&Board { maker: maker.into(), model: model.into(), ..Default::default() });
+        assert_eq!(bios("Gigabyte Technology Co., Ltd.", "B760 GAMING X DDR4").unwrap(), "https://www.gigabyte.com/Motherboard/B760-GAMING-X-DDR4-rev-10/support#support-dl-bios");
+        assert_eq!(bios("ASUSTeK COMPUTER INC.", "TUF GAMING B760-PLUS WIFI D4").unwrap(), "https://www.asus.com/supportonly/tuf%20gaming%20b760-plus%20wifi%20d4/helpdesk_bios/");
+        assert_eq!(bios("Micro-Star International Co., Ltd.", "PRO B760-P DDR4 II (MS-7D98)").unwrap(), "https://www.msi.com/Motherboard/PRO-B760-P-DDR4-II/support#bios");
+        assert_eq!((bios("LENOVO", "LNVNB161216"), bios("ASUS", "")), (None, None));
+        assert!(bios("Gigabyte", "X\" & calc/../é").unwrap().bytes().all(|c| c.is_ascii_alphanumeric() || b":/.-_%#~".contains(&c)), "nothing of the name can leave its place");
         let o = Board { maker: "Foo".into(), model: "X&Y".into(), ..Default::default() };
         assert_eq!(support_url(&o), "https://www.bing.com/search?q=Foo%20X%26Y%20drivers");
         assert!(gpu_url("NVIDIA GeForce RTX 4070").is_some() && gpu_url("Matrox").is_none());

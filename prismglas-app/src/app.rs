@@ -2,11 +2,13 @@
 
 mod center;
 mod games;
+mod keys;
 mod learn;
 mod news;
 mod glass;
 mod light;
 mod pages;
+mod usage;
 
 use crate::config::{self, Glass, Kind, RgbState};
 use crate::fans::{self, FanState, FanWorker, Preset, Snapshot};
@@ -45,8 +47,8 @@ fn tr(l: Lang, de: &'static str, en: &'static str) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Overview,
-    Glas,
-    Licht,
+    Glass,
+    Lighting,
     Fans,
     Drivers,
     Settings,
@@ -56,8 +58,8 @@ impl Tab {
     pub fn parse(s: &str) -> Option<Tab> {
         Some(match s {
             "overview" => Tab::Overview,
-            "glas" => Tab::Glas,
-            "licht" => Tab::Licht,
+            "glass" => Tab::Glass,
+            "lighting" => Tab::Lighting,
             "fans" => Tab::Fans,
             "drivers" => Tab::Drivers,
             "settings" => Tab::Settings,
@@ -178,6 +180,12 @@ pub struct App {
     report: String,
     /// Control center: tiles in order, "customize" is open, the profile applied last.
     widgets: Vec<config::Widget>,
+    /// What used the power: the numbers, when they were read, days shown, and the switch.
+    usage: Later<usage::Usage>,
+    usage_read: Option<Instant>,
+    usage_signed: HashMap<String, bool>,
+    usage_span: i64,
+    usage_on: bool,
     editing: bool,
     profile: Option<usize>,
     /// Connectors per device index (for the LED-count section).
@@ -229,7 +237,7 @@ fn kind_label(lang: Lang, k: &str) -> String {
     }
 }
 
-/// "fan3" -> "Lüfter 3" / "Fan 3".
+/// "fan3" -> "Fan 3", in German "Lüfter 3".
 fn fan_name(l: Lang, id: &str) -> String {
     match id.strip_prefix("fan").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
         Some(n) => format!("{} {n}", tr(l, "Lüfter", "Fan")),
@@ -353,6 +361,11 @@ impl App {
             let at = prefs.widgets.len().min(1);
             prefs.widgets.splice(at..at, [config::Widget::Games, config::Widget::Learn]);
         }
+        // New tile in 0.7.3, below the numbers of the moment.
+        if updated && !prefs.widgets.contains(&config::Widget::Usage) && (prefs.seen.is_empty() || prismglas_fan::proto::older(&prefs.seen, "0.7.3")) {
+            let at = prefs.widgets.iter().rposition(|w| matches!(w, config::Widget::Cpu | config::Widget::Memory | config::Widget::Gpu)).map_or(prefs.widgets.len(), |i| i + 1);
+            prefs.widgets.insert(at, config::Widget::Usage);
+        }
         let mut app = App {
             tab,
             lang: lang.unwrap_or(if prefs.german { Lang::De } else { Lang::En }),
@@ -375,6 +388,11 @@ impl App {
             task: None,
             report: String::new(),
             widgets: prefs.widgets,
+            usage: Later::default(),
+            usage_read: None,
+            usage_signed: HashMap::new(),
+            usage_span: 7,
+            usage_on: prefs.usage,
             editing: false,
             profile: None,
             update: Arc::new(Mutex::new(if demo { Update::Available(crate::update::Release::demo()) } else { Update::Unknown })),
@@ -420,7 +438,7 @@ impl App {
         if app.updates && !app.demo {
             app.check_update(&cc.egui_ctx);
             let _ = std::fs::remove_file(gpu::file(&app.paths.logs.join("update"))); // 1 GB, left if the window was closed while downloading
-            app.search_drivers(&cc.egui_ctx, false);
+            app.search_drivers(&cc.egui_ctx, true);
         }
         app
     }
@@ -444,7 +462,7 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, keep_lights: self.keep_lights, autostart: self.want_start, no_lights: self.no_lights, aio: self.aio, follow: self.follow, seen: self.seen.clone(), widgets: self.widgets.clone() };
+        let p = config::Prefs { german: self.lang == Lang::De, updates: self.updates, light: self.light, keep_lights: self.keep_lights, autostart: self.want_start, no_lights: self.no_lights, aio: self.aio, follow: self.follow, usage: self.usage_on, seen: self.seen.clone(), widgets: self.widgets.clone() };
         self.err = p.save(&self.paths.prefs).err().map(|e| format!("{}: {e}", self.paths.prefs.display()));
     }
 
@@ -542,9 +560,16 @@ impl App {
     fn set_devices(&mut self, d: Vec<Device>) {
         // Keys follow the order of the server, so that `--apply` finds the same ones.
         let keys: HashMap<u32, String> = d.iter().map(|d| d.index).zip(config::device_keys(&d)).collect();
+        let (old, sel) = (std::mem::take(&mut self.keys), self.devices.iter().position(|d| d.index == self.sel_dev));
         self.devices = sort_devices(d);
         self.keys = self.devices.iter().map(|d| keys[&d.index].clone()).collect();
-        self.sel_dev = self.devices.first().map_or(0, |d| d.index);
+        // A late one must not take the selection away, and gets the look saved for it.
+        let at = sel.and_then(|i| self.keys.iter().position(|k| Some(k) == old.get(i))).unwrap_or(0);
+        self.sel_dev = self.devices.get(at).map_or(0, |d| d.index);
+        if !old.is_empty() {
+            self.rgb_dirty.extend(self.devices.iter().zip(&self.keys).filter(|(_, k)| !old.contains(k) && self.rgb.device(k).is_some()).map(|(d, _)| d.index));
+            self.send_lights();
+        }
         self.status = RgbStatus::Ready;
         if !self.demo && self.no_lights != self.devices.is_empty() {
             self.no_lights = self.devices.is_empty();
@@ -574,18 +599,28 @@ impl App {
         ui.painter().add(ui::frosted(bar, BAR_H / 2.0));
         let mut tabs = vec![
             (Tab::Overview, tr(l, "Zentrale", "Home")),
-            (Tab::Glas, tr(l, "Glas", "Glass")),
-            (Tab::Licht, tr(l, "Beleuchtung", "Lighting")),
+            (Tab::Glass, tr(l, "Glas", "Glass")),
+            (Tab::Lighting, tr(l, "Beleuchtung", "Lighting")),
             (Tab::Fans, tr(l, "Lüfter", "Fans")),
             (Tab::Drivers, tr(l, "Treiber", "Drivers")),
             (Tab::Settings, tr(l, "Einstellungen", "Settings")),
         ];
-        tabs.retain(|t| t.0 != Tab::Licht || !self.no_lights || self.tab == Tab::Licht);
+        tabs.retain(|t| t.0 != Tab::Lighting || !self.no_lights || self.tab == Tab::Lighting);
         let row = bar.shrink(8.0);
         let state = update::get(&self.update);
         let news = if state == Update::Installing { tr(l, "Lädt", "Loading") } else { "Update" };
         let there = matches!(state, Update::Available(_) | Update::Installing);
-        let news_w = if there { ui::news_width(ui, news) + 8.0 } else { 0.0 };
+        let mut news_w = if there { ui::news_width(ui, news) + 8.0 } else { 0.0 };
+        let fresh = match self.new_drivers() {
+            _ if self.tab == Tab::Drivers => 0, // there they are
+            _ if self.demo => 2,
+            n => n,
+        };
+        let drivers = match fresh {
+            1 => tr(l, "Neuer Treiber", "New driver").to_string(),
+            n => format!("{n} {}", tr(l, "neue Treiber", "new drivers")),
+        };
+        let mut drivers_w = if fresh > 0 { ui::news_width(ui, &drivers) + 8.0 } else { 0.0 };
         // Narrow window: first the tabs get closer together, then the name goes.
         let width = |ui: &mut Ui, pad: f32| {
             ui.spacing_mut().button_padding.x = pad;
@@ -595,8 +630,14 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, row.top()), vec2(w, 40.0))), |ui| add(ui));
         };
         let right = row.right() - 96.0;
-        let space = right - row.left() - news_w;
         let tw = ui.scope(|ui| width(ui, 12.0)).inner;
+        // No room for both hints even with the tabs close together: the update comes first.
+        if there && fresh > 0 && right - row.left() - news_w - drivers_w < tw - 16.0 * tabs.len() as f32 {
+            drivers_w = 0.0;
+        }
+        let update_w = news_w;
+        news_w += drivers_w;
+        let space = right - row.left() - news_w;
         let pad = 12.0 - ((tw - space) / (2.0 * tabs.len() as f32)).clamp(0.0, 8.0);
         let tw = ui.scope(|ui| width(ui, pad)).inner;
         if space - tw > 104.0 {
@@ -608,7 +649,15 @@ impl App {
         });
         place(ui, right - tw - news_w, news_w.max(8.0), &mut |ui| {
             ui.add_space(4.0);
-            self.update_ask |= ui::news_pill(ui, there, news) && state != Update::Installing;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if ui.push_id("drivers", |ui| ui::news_pill(ui, drivers_w > 0.0, ui::Icon::Chip, &drivers)).inner {
+                    self.tab = Tab::Drivers;
+                }
+                if update_w > 0.0 {
+                    self.update_ask |= ui.push_id("update", |ui| ui::news_pill(ui, there, ui::Icon::Download, news)).inner && state != Update::Installing;
+                }
+            });
         });
         place(ui, row.right() - 88.0, 40.0, &mut |ui| {
             if ui::cat_button(ui, tr(l, "Prismglas auf GitHub", "Prismglas on GitHub")) {
@@ -864,7 +913,7 @@ impl eframe::App for App {
         }
         self.poll_fans(&ctx);
         self.poll_sys(&ctx);
-        if self.tab == Tab::Licht && matches!(self.status, RgbStatus::Idle) {
+        if self.tab == Tab::Lighting && matches!(self.status, RgbStatus::Idle) {
             self.start_rgb(&ctx);
         }
         ui::theme(&ctx, self.light);
@@ -883,8 +932,8 @@ impl eframe::App for App {
                 ui::enter(ui, "tab", tab as u64, |ui| {
                     ui.push_id(tab as u8, |ui| match tab {
                         Tab::Overview => self.tab_center(ui),
-                        Tab::Glas => self.tab_glas(ui),
-                        Tab::Licht => self.tab_licht(ui),
+                        Tab::Glass => self.tab_glas(ui),
+                        Tab::Lighting => self.tab_licht(ui),
                         Tab::Fans => self.tab_fans(ui),
                         Tab::Drivers => self.tab_drivers(ui),
                         Tab::Settings => self.tab_settings(ui),
@@ -964,14 +1013,14 @@ mod tests {
     /// Clicks through the Lighting tab without a window: pick a connector, blink, place it, color it; then "Everything".
     #[test]
     fn lighting_by_mouse() {
-        use crate::config::{Place, RgbState};
+        use crate::config::Place;
         const FRONT: &str = "front fans";
         let dir = std::env::temp_dir().join(format!("prismglas-click-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let f = |n: &str| dir.join(n);
         let paths = Paths { config: f("config.txt"), rgb: f("lights.txt"), fans: f("fans.json"), openrgb: f("x"), prefs: f("app.txt"), battery: f("b"), logs: f("l") };
         let ctx = egui::Context::default();
-        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), paths, Tab::Licht, None, true);
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), paths, Tab::Lighting, None, true);
         assert!(app.lang == Lang::En);
         let mut frame = eframe::Frame::_new_kittest();
         // Widget ids settle in the first frames; a click is press and release in frames of their own.
@@ -1017,13 +1066,30 @@ mod tests {
         click(&mut app, "Rainbow");
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light_of("D_LED1").kind, d.light_of("LED_C1").kind), (Kind::Rainbow, Kind::Static), "only this connector");
+        // The keyboard next: one click paints a key, the same again erases it.
+        click(&mut app, "Demo Keyboard");
+        click(&mut app, "Own picture");
+        click(&mut app, "Clear");
+        let led = |app: &App, name: &str| {
+            let i = prismglas_rgb::keyboard::KEYS.iter().position(|k| k.name == name).unwrap();
+            app.rgb.device("Demo Keyboard").unwrap().keys[i]
+        };
+        assert_eq!(led(&app, "Tab"), [0; 3]);
+        click(&mut app, "Tab");
+        assert_eq!((led(&app, "Tab"), led(&app, "Q")), (app.rgb.device("Demo Keyboard").unwrap().light.color, [0; 3]));
+        click(&mut app, "Tab");
+        assert_eq!(led(&app, "Tab"), [0; 3]);
+        click(&mut app, "Heart");
+        assert_eq!(led(&app, "Tab"), [0; 3]);
+        assert_ne!(led(&app, "R"), [0; 3]);
+        click(&mut app, "B760 GAMING X DDR4");
         click(&mut app, "Everything");
         assert_eq!(app.sel_zone, None);
         click(&mut app, "Off");
         let d = app.rgb.device(key).unwrap().clone();
         assert_eq!((d.light.kind, d.light_of("D_LED1").kind), (Kind::Off, Kind::Off), "everything means everything");
         app.flush_rgb();
-        assert_eq!(config::load_rgb(&f("lights.txt")), Some(RgbState { devices: vec![d] }));
+        assert_eq!(config::load_rgb(&f("lights.txt")), Some(app.rgb.clone()));
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

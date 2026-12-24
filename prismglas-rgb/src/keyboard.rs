@@ -27,6 +27,105 @@ const GAP: Duration = Duration::from_millis(50);
 /// Kept open: it belongs to the checked keyboard and dies when that is pulled out. Asking for the name before every picture failed now and then.
 static OPEN: Mutex<Option<Handle>> = Mutex::new(None);
 
+/// One key: its LED, what is printed on it (German layout), and where it lies, in widths of a normal key.
+#[derive(Clone, Copy, Debug)]
+pub struct Key {
+    pub led: usize,
+    pub name: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+}
+
+const fn k(led: usize, name: &'static str, x: f32, y: f32, w: f32) -> Key {
+    Key { led, name, x, y, w }
+}
+
+/// The 81 keys after the drawing in the manual, row by row.
+pub const KEYS: [Key; 81] = [
+    k(0, "Esc", 0.0, 0.0, 1.0),
+    k(12, "F1", 2.0, 0.0, 1.0),
+    k(18, "F2", 3.0, 0.0, 1.0),
+    k(24, "F3", 4.0, 0.0, 1.0),
+    k(30, "F4", 5.0, 0.0, 1.0),
+    k(36, "F5", 6.5, 0.0, 1.0),
+    k(42, "F6", 7.5, 0.0, 1.0),
+    k(48, "F7", 8.5, 0.0, 1.0),
+    k(54, "F8", 9.5, 0.0, 1.0),
+    k(60, "F9", 11.0, 0.0, 1.0),
+    k(66, "F10", 12.0, 0.0, 1.0),
+    k(72, "F11", 13.0, 0.0, 1.0),
+    k(78, "F12", 14.0, 0.0, 1.0),
+    k(1, "^", 0.0, 1.0, 1.0),
+    k(7, "1", 1.0, 1.0, 1.0),
+    k(13, "2", 2.0, 1.0, 1.0),
+    k(19, "3", 3.0, 1.0, 1.0),
+    k(25, "4", 4.0, 1.0, 1.0),
+    k(31, "5", 5.0, 1.0, 1.0),
+    k(37, "6", 6.0, 1.0, 1.0),
+    k(43, "7", 7.0, 1.0, 1.0),
+    k(49, "8", 8.0, 1.0, 1.0),
+    k(55, "9", 9.0, 1.0, 1.0),
+    k(61, "0", 10.0, 1.0, 1.0),
+    k(67, "ß", 11.0, 1.0, 1.0),
+    k(73, "´", 12.0, 1.0, 1.0),
+    k(79, "←", 13.0, 1.0, 2.0),
+    k(97, "Bild↑", 15.5, 1.0, 1.0),
+    k(2, "Tab", 0.0, 2.0, 1.5),
+    k(8, "Q", 1.5, 2.0, 1.0),
+    k(14, "W", 2.5, 2.0, 1.0),
+    k(20, "E", 3.5, 2.0, 1.0),
+    k(26, "R", 4.5, 2.0, 1.0),
+    k(32, "T", 5.5, 2.0, 1.0),
+    k(38, "Z", 6.5, 2.0, 1.0),
+    k(44, "U", 7.5, 2.0, 1.0),
+    k(50, "I", 8.5, 2.0, 1.0),
+    k(56, "O", 9.5, 2.0, 1.0),
+    k(62, "P", 10.5, 2.0, 1.0),
+    k(68, "Ü", 11.5, 2.0, 1.0),
+    k(74, "+", 12.5, 2.0, 1.0),
+    k(81, "Enter", 13.5, 2.0, 1.5),
+    k(86, "Entf", 15.5, 2.0, 1.0),
+    k(3, "Caps", 0.0, 3.0, 1.75),
+    k(9, "A", 1.75, 3.0, 1.0),
+    k(15, "S", 2.75, 3.0, 1.0),
+    k(21, "D", 3.75, 3.0, 1.0),
+    k(27, "F", 4.75, 3.0, 1.0),
+    k(33, "G", 5.75, 3.0, 1.0),
+    k(39, "H", 6.75, 3.0, 1.0),
+    k(45, "J", 7.75, 3.0, 1.0),
+    k(51, "K", 8.75, 3.0, 1.0),
+    k(57, "L", 9.75, 3.0, 1.0),
+    k(63, "Ö", 10.75, 3.0, 1.0),
+    k(69, "Ä", 11.75, 3.0, 1.0),
+    k(75, "#", 12.75, 3.0, 1.0),
+    k(98, "Bild↓", 15.5, 3.0, 1.0),
+    k(4, "Shift", 0.0, 4.0, 1.25),
+    k(10, "<", 1.25, 4.0, 1.0),
+    k(16, "Y", 2.25, 4.0, 1.0),
+    k(22, "X", 3.25, 4.0, 1.0),
+    k(28, "C", 4.25, 4.0, 1.0),
+    k(34, "V", 5.25, 4.0, 1.0),
+    k(40, "B", 6.25, 4.0, 1.0),
+    k(46, "N", 7.25, 4.0, 1.0),
+    k(52, "M", 8.25, 4.0, 1.0),
+    k(58, ",", 9.25, 4.0, 1.0),
+    k(64, ".", 10.25, 4.0, 1.0),
+    k(70, "-", 11.25, 4.0, 1.0),
+    k(82, "Shift", 12.25, 4.0, 1.75),
+    k(94, "↑", 14.5, 4.0, 1.0),
+    k(5, "Strg", 0.0, 5.0, 1.25),
+    k(11, "Win", 1.25, 5.0, 1.25),
+    k(17, "Alt", 2.5, 5.0, 1.25),
+    k(35, " ", 3.75, 5.0, 6.25),
+    k(53, "AltGr", 10.0, 5.0, 1.0),
+    k(59, "Fn", 11.0, 5.0, 1.0),
+    k(65, "Strg", 12.0, 5.0, 1.0),
+    k(89, "←", 13.5, 5.0, 1.0),
+    k(95, "↓", 14.5, 5.0, 1.0),
+    k(101, "→", 15.5, 5.0, 1.0),
+];
+
 struct Handle(HANDLE);
 
 // SAFETY: a file handle may be used from any thread.
@@ -116,6 +215,20 @@ pub fn apply(effect: Effect, brightness: u8) -> Result<(), RgbError> {
     if moves(effect) { Ok(()) } else { send(&frame(effect, brightness, Duration::ZERO), true) }
 }
 
+/// A colour per key, in the order of `KEYS`; missing ones stay dark.
+pub fn picture(keys: &[Rgb], brightness: u8) -> Result<(), RgbError> {
+    send(&picture_frame(keys, brightness), true)
+}
+
+fn picture_frame(keys: &[Rgb], brightness: u8) -> [u8; LEN] {
+    let mut out = frame(Effect::Off, 0, Duration::ZERO);
+    for (key, c) in KEYS.iter().zip(keys) {
+        let at = 4 + 3 * key.led;
+        out[at..at + 3].copy_from_slice(&[c.0, c.1, c.2].map(|c| (u32::from(c) * u32::from(brightness.min(100)) / 100) as u8));
+    }
+    out
+}
+
 /// One picture of an effect, for colours that change often. The first one goes the long way.
 pub fn play(effect: Effect, brightness: u8, t: Duration) -> Result<(), RgbError> {
     send(&frame(effect, brightness, t), false)
@@ -170,6 +283,21 @@ mod tests {
         assert_eq!((&f[4..7], &f[379..]), (&[100, 50, 0][..], &[100, 50, 0][..]));
         let r = frame(Effect::Rainbow { speed: 0 }, 100, s(0));
         assert!(r[4..7] == r[4 + 15..7 + 15] && r[4..7] != r[4 + 18..7 + 18], "a column has one colour");
+    }
+
+    #[test]
+    fn a_colour_per_key() {
+        let mut leds: Vec<usize> = KEYS.iter().map(|k| k.led).collect();
+        leds.sort_unstable();
+        leds.dedup();
+        assert!(leds.len() == KEYS.len() && leds[80] < LEDS, "every key has a LED of its own");
+        for (a, b) in KEYS.iter().zip(&KEYS[1..]) {
+            assert!(a.y < b.y || a.x + a.w <= b.x, "{} and {} overlap", a.name, b.name);
+        }
+        let f = picture_frame(&[Rgb(200, 0, 0), Rgb(0, 100, 0)], 50);
+        assert_eq!((&f[..4], &f[4 + 3 * KEYS[0].led..][..3], &f[4 + 3 * KEYS[1].led..][..3]), (&[8, 0x0A, 0x7A, 1][..], &[100, 0, 0][..], &[0, 50, 0][..]));
+        assert_eq!(f[4..].iter().filter(|b| **b != 0).count(), 2, "the others stay dark");
+        assert_eq!(picture_frame(&[Rgb(1, 1, 1); 200], 100).len(), LEN, "too many colours are left out");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Tray icon of the starter: hidden top-level window on its own thread (a message-only window would not
-//! get the `TaskbarCreated` broadcast). Double click / "Einstellungen" starts `prismglas.exe` (fallback `glasleiste-settings.exe`),
-//! "Beenden" ends the whole starter (the DLL then restores the original taskbar).
+//! get the `TaskbarCreated` broadcast). Double click / "Settings" starts `prismglas.exe`,
+//! "Quit" ends the whole starter (the DLL then restores the original taskbar).
 //! The icon is the one of the exe (`assets/prismglas.ico`, see build.rs).
 
 use std::ffi::c_void;
@@ -126,16 +126,12 @@ fn lights_off() {
 
 fn open_settings() {
     let Ok(exe) = std::env::current_exe() else { return };
-    // prismglas.exe if installed next to us, else the old small settings app.
-    let mut app = exe.with_file_name("prismglas.exe");
-    if !app.is_file() {
-        app = exe.with_file_name("glasleiste-settings.exe");
-    }
+    let app = exe.with_file_name("prismglas.exe");
     let mut cmd = std::process::Command::new(&app);
     if let Some(Some(cfg)) = CONFIG.get() {
         cmd.arg("--config").arg(cfg);
     }
-    // Both apps allow only one window (named mutex), so repeated clicks are harmless.
+    // The app allows only one window (named mutex), so repeated clicks are harmless.
     if let Err(e) = cmd.spawn() {
         eprintln!("glasleiste: cannot start {}: {e}", app.display());
     }

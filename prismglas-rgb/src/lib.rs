@@ -84,6 +84,8 @@ impl std::error::Error for RgbError {}
 const KEYBOARD: u32 = 1000;
 const ADDR: &str = "127.0.0.1:6742";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// No new device for this long = the list is complete, but for wireless stragglers.
+const SETTLED: Duration = Duration::from_millis(1000);
 
 fn err(e: impl std::fmt::Display) -> RgbError {
     RgbError(e.to_string())
@@ -330,14 +332,26 @@ impl RgbManager {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        // Hardware detection can finish after the port opens: wait for the first device.
+        // Devices report one after the other (board at 0.3 s, a mouse at 0.6 s): wait until no new one has come for a moment.
+        // Wireless ones can take longer, `ids` tells when they are there.
+        let (mut known, mut since) = (Vec::new(), Instant::now());
         while Instant::now() < deadline {
-            if Client::connect().and_then(|mut c| c.ids()).map(|n| !n.is_empty()).unwrap_or(false) {
+            let now = mgr.ids().unwrap_or_default();
+            if now != known {
+                (known, since) = (now, Instant::now());
+            } else if !known.is_empty() && (mgr.child.is_none() || since.elapsed() > SETTLED) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(200));
         }
         Ok(mgr)
+    }
+
+    /// Changes whenever a device comes or goes. Much cheaper than `devices`.
+    pub fn ids(&self) -> Result<Vec<u32>, RgbError> {
+        let mut v = Client::connect()?.ids()?;
+        v.extend(keyboard::find().map(|_| KEYBOARD));
+        Ok(v)
     }
 
     /// Devices currently known to the server.
@@ -388,6 +402,11 @@ impl RgbManager {
         let (id, ctrl) = c.controller_checked(device)?;
         let own: Vec<_> = own.iter().filter_map(|o| Some((ctrl.zones.iter().position(|z| z.name == o.zone)?, o.effect, o.brightness))).collect();
         run(&mut c, id, ctrl, (base, brightness), sizes, &own, false)
+    }
+
+    /// A colour per key (order of `keyboard::KEYS`). Only for a device with `played`.
+    pub fn picture(&self, device: u32, keys: &[Rgb], brightness: u8) -> Result<(), RgbError> {
+        if device == KEYBOARD { keyboard::picture(keys, brightness) } else { Err(err("no single keys")) }
     }
 
     /// One colour on the whole device for lights that change often: LED by LED, which no device stores.

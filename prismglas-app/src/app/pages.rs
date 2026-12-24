@@ -73,6 +73,56 @@ fn facts(ui: &mut Ui, items: &[(&str, String)]) {
     }
 }
 
+/// "3 Monate" / "3 months" since a date like 2026-09-29.
+fn age(l: Lang, date: &str, today: (i32, i32)) -> Option<(i32, String)> {
+    let mut p = date.split('-').map(|x| x.parse::<i32>().ok());
+    let months = (today.0 - p.next()??) * 12 + today.1 - p.next()??;
+    Some((months, match months {
+        ..=0 => tr(l, "neu", "new").into(),
+        1 => tr(l, "1 Monat alt", "1 month old").into(),
+        2..=23 => format!("{months} {}", tr(l, "Monate alt", "months old")),
+        _ => format!("{} {}", months / 12, tr(l, "Jahre alt", "years old")),
+    }))
+}
+
+/// The board, how old its BIOS is, and the page of exactly this board. The makers lock out programs, so which one is the newest
+/// can only be read there, and installing it stays with the user: a BIOS that breaks off halfway can kill the board.
+fn bios_card(ui: &mut Ui, l: Lang, board: &drivers::Board) {
+    let now = drivers::today();
+    let old = age(l, &board.bios_date, now);
+    let page = drivers::bios_url(board);
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui::icon(ui, ui::Icon::Board, ui::text2());
+            ui.heading(&board.model);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui::pill_button(ui, if page.is_some() { tr(l, "Passendes BIOS ansehen", "See the matching BIOS") } else { tr(l, "BIOS beim Hersteller suchen", "Look for the BIOS at the maker") }, true, 0.0).clicked() {
+                    open_url(page.as_ref().unwrap_or(&drivers::support_url(board)));
+                }
+                // The address is put together from the name; for a board with an odd one the search helps.
+                if page.is_some() && ui::pill_button(ui, tr(l, "Suchen", "Search"), false, 0.0).on_hover_text(tr(l, "Falls die Seite nicht gefunden wird", "In case the page is not found")).clicked() {
+                    open_url(&drivers::support_url(board));
+                }
+            });
+        });
+        ui.label(format!("{} {}, {}{}", tr(l, "Dein BIOS:", "Your BIOS:"), board.bios, board.bios_date, old.as_ref().map(|a| format!(" ({})", a.1)).unwrap_or_default()));
+        ui.label(dim(match old {
+            Some((24.., _)) => tr(l, "Schon älter. Sieh nach, ob es für dein Board ein neueres gibt.", "Rather old. See whether there is a newer one for your board."),
+            _ => tr(l, "Noch recht frisch. Ein Update lohnt nur, wenn etwas nicht läuft oder der Hersteller eine Sicherheitslücke schließt.", "Still quite fresh. An update only pays off if something does not work or the maker closes a security hole."),
+        }));
+        egui::CollapsingHeader::new(tr(l, "So geht das Update", "How to update")).show(ui, |ui| {
+            for (i, t) in [
+                format!("{} {}. {}", tr(l, "Auf der Seite die höchste Nummer nehmen, höher als", "On the page take the highest number, higher than"), board.bios, tr(l, "Buchstabe dahinter oder „Beta“ = Vorabversion, lieber auslassen.", "A letter behind it or \"beta\" = preview, better skip it.")),
+                tr(l, "Herunterladen, entpacken und die Datei auf einen USB-Stick (FAT32) legen.", "Download, unpack and put the file on a USB stick (FAT32).").into(),
+                format!("{} {}", tr(l, "Neu starten, beim Start Entf drücken und im BIOS öffnen:", "Restart, press Del while starting and open in the BIOS:"), drivers::flash_tool(board)),
+                tr(l, "Den PC dabei nie ausschalten. Danach sind BIOS-Einstellungen wie XMP zurückgesetzt.", "Never switch the PC off meanwhile. Afterwards BIOS settings such as XMP are reset.").into(),
+            ].iter().enumerate() {
+                ui.label(format!("{}. {t}", i + 1));
+            }
+        });
+    });
+}
+
 impl App {
     /// Above the control center, only when there is something to say.
     pub(super) fn notices(&mut self, ui: &mut Ui) {
@@ -121,7 +171,7 @@ impl App {
         card(ui, |ui| {
             ui.heading(tr(l, "Dein PC", "Your PC"));
             let mut line = |name: &str, value: String| {
-                ui.horizontal(|ui| {
+                ui::row(ui, |ui| {
                     ui.label(dim(name));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(value));
                 });
@@ -163,7 +213,7 @@ impl App {
         let l = self.lang;
         let v = verdict(d);
         let bad = matches!(v, Verdict::Worn | Verdict::Failing | Verdict::Hot);
-        card(ui, |ui| {
+        ui::card_live(ui, |ui| {
             ui.horizontal(|ui| {
                 let letters: String = d.letters.iter().map(|c| format!("{c}:  ")).collect();
                 ui::icon(ui, ui::Icon::Disk, ui::text2());
@@ -248,7 +298,7 @@ impl App {
         card(ui, |ui| {
             ui.heading(tr(l, "Installiert", "Installed"));
             for d in list {
-                ui.horizontal(|ui| {
+                ui::row(ui, |ui| {
                     ui::icon(ui, class_icon(d.class), ui::text2());
                     ui.label(&d.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -264,18 +314,16 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui::icon(ui, ui::Icon::Board, ui::text2());
-                ui.label(&board.model);
-                ui.label(dim(&format!("BIOS {}, {}", board.bios, board.bios_date)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::pill_button(ui, tr(l, "Hersteller-Seite", "Maker's website"), false, 0.0).clicked() {
-                        open_url(&drivers::support_url(board));
-                    }
-                });
-            });
-        });
+        bios_card(ui, l, board);
+    }
+
+    /// Drivers that wait to be installed, without the ones switched off.
+    pub(super) fn new_drivers(&self) -> usize {
+        let d = driverjob::get(&self.driver_job);
+        if d.step != Step::Ready {
+            return 0;
+        }
+        d.windows.iter().filter(|u| !self.driver_skip.contains(&u.id)).count() + usize::from(d.nvidia.is_some_and(|r| !self.driver_skip.contains(&r.version)))
     }
 
     pub(super) fn search_drivers(&self, ctx: &egui::Context, full: bool) {
@@ -490,7 +538,7 @@ impl App {
                     ui.label(tr(l, "Keine Geräte mit Licht gefunden", "No devices with lights found"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui::pill_button(ui, tr(l, "Erneut suchen", "Look again"), false, 0.0).clicked() {
-                            self.tab = Tab::Licht;
+                            self.tab = Tab::Lighting;
                         }
                     });
                 });
@@ -522,6 +570,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bios_age() {
+        let a = |d| age(Lang::En, d, (2026, 12));
+        assert_eq!(a("2026-09-29"), Some((3, "3 months old".into())));
+        assert_eq!(a("2023-01-05").unwrap().1, "3 years old");
+        assert_eq!((a("2026-12-01").unwrap().1.as_str(), a("garbage"), a("")), ("new", None, None));
+    }
 
     #[test]
     fn drives_in_words() {

@@ -4,7 +4,7 @@
 //!   prismglas.exe --apply               headless: apply the saved lighting once, then exit (log: apply.log), or stay if the lights follow the game or the screen or a keyboard effect has to be played
 //!   prismglas.exe --follow              only the second half of that
 //!   prismglas.exe --install-drivers IDS|- [NVIDIA INSTALLER] headless, elevated: install these Windows Update drivers and NVIDIA's
-//! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab overview|glas|licht|fans|drivers|settings`,
+//! Options: `--config <path>`, `--rgb-config <path>`, `--fan-config <path>`, `--openrgb-dir <dir>`, `--tab overview|glass|lighting|fans|drivers|settings`,
 //! `--lang de|en`, `--demo` (fake lighting devices, for screenshots).
 #![windows_subsystem = "windows"]
 
@@ -26,6 +26,7 @@ mod update;
 
 use app::{App, Lang, Paths, Tab};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -100,17 +101,28 @@ fn paths(a: &Args) -> Paths {
 fn apply(p: &Paths) -> Result<(), String> {
     let Some(state) = config::load_rgb(&p.rgb) else { return Ok(()) }; // nothing saved, nothing to do
     let mgr = prismglas_rgb::RgbManager::start(&p.openrgb).map_err(|e| format!("start: {e}"))?;
-    let r = mgr.devices().map_err(|e| format!("devices: {e}")).and_then(|devs| {
-        let failed: Vec<String> = devs
-            .iter()
-            .zip(config::device_keys(&devs))
-            .filter_map(|(d, key)| Some(format!("{key}: {}", rgbwork::apply_state(&mgr, d.index, state.device(&key)?).err()?)))
-            .collect();
-        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
-    });
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    // Wireless devices report some seconds after the others.
+    let (until, mut done, mut failed) = (Instant::now() + Duration::from_secs(12), Vec::new(), Vec::new());
+    while state.devices.iter().any(|d| !done.contains(&d.key)) && Instant::now() < until {
+        match mgr.devices() {
+            Ok(devs) => {
+                for (d, key) in devs.iter().zip(config::device_keys(&devs)) {
+                    if let Some(cfg) = state.device(&key).filter(|_| !done.contains(&key)) {
+                        failed.extend(rgbwork::apply_state(&mgr, d.index, cfg).err().map(|e| format!("{key}: {e}")));
+                        done.push(key);
+                    }
+                }
+            }
+            Err(e) => {
+                failed.push(format!("devices: {e}"));
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    std::thread::sleep(Duration::from_secs(3));
     mgr.stop();
-    r
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
 }
 
 fn main() {

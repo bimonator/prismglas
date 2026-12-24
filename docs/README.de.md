@@ -2,9 +2,9 @@
 
 **Eine kleine App für Windows 11 statt vieler Hersteller-Programme.** Glas-Look, RGB-Licht, Lüfter, Treiber und der Zustand deines PCs in einem Fenster.
 
-**[Für Windows 11 herunterladen](https://github.com/bimonator/prismglas/releases/latest)** · [English](README.md)
+**[Für Windows 11 herunterladen](https://github.com/bimonator/prismglas/releases/latest)** · [English](../README.md)
 
-![Prismglas, Reiter Glas](docs/img/glas.png)
+![Prismglas, Reiter Glas](img/glass.png)
 
 ## Warum
 
@@ -15,16 +15,17 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 ## Was drin ist
 
 - **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
-- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses
+- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses. Auf dieser Tastatur malst du eigene Bilder, Taste für Taste
 - **Farbe von selbst**: das Licht folgt dem laufenden Spiel oder dem Bildschirm
 - **Lüfter**: leise, normal, volle Leistung oder eigene Kurve, fließend oder in Stufen, nach Prozessor oder der wärmeren Grafikkarte
-- **Treiber**: NVIDIA und Windows Update mit einem Klick
+- **Treiber**: NVIDIA und Windows Update mit einem Klick, ein Hinweis bei neuen, und die BIOS-Seite deines Mainboards
 - **Zentrale**: eigene Kacheln für Temperaturen, Auslastung, was deine Laufwerke füllt (mit Aufräumen per Klick), Netzwerk, SSD-Zustand und Akkus
+- **Was Leistung frisst**: welche Programme über Tage Prozessor und Speicher brauchten, mit Hinweis auf unbekannte, die viel rechnen
 - **Spiele**: ein Steam-Spiel mit eigener Lichtfarbe und voller Kühlung starten
 - **Mehr aus deinem PC**: kurze Aufgaben, die die App selbst prüft und einfach erklärt
 - **Profile** (Spielen, Arbeit, Nacht) stellen Lüfter, Licht und Glas mit einem Klick um, in hellem oder dunklem Design
 
-![Prismglas, Reiter Beleuchtung](docs/img/lighting.png)
+![Prismglas, Reiter Beleuchtung](img/lighting.png)
 
 ## Installieren
 
@@ -40,7 +41,7 @@ Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original
 - Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E) und den kostenlosen Treiber [PawnIO](https://pawnio.eu).
 - Die Farbe von selbst bleibt im Hintergrund aktiv, solange sie an ist: etwa 5 MB, dazu etwa 30 MB für die Licht-Komponente, während eine Farbe vom Bildschirm gezeigt wird.
 - Nicht jede Maus, Tastatur oder Headset lässt andere Programme ans Licht.
-- Was ins Netz geht: die Suche nach Updates und Treibern, Downloads, die du startest, und ein Ping an 1.1.1.1 für die Antwortzeit in der Zentrale. Kein Konto, keine Statistik.
+- Was ins Netz geht: die Suche nach Updates und Treibern, Downloads, die du startest, und ein Ping an 1.1.1.1 für die Antwortzeit in der Zentrale. Kein Konto, keine Statistik. Welche Programme Leistung brauchten, steht nur auf deinem PC, höchstens 30 Tage, und lässt sich abschalten.
 - Beim Datei-Explorer werden nur Tab- und Adressleiste zu Glas.
 - SSD-Zustand gibt es für NVMe-Laufwerke.
 - Ein Windows-Update kann die Oberfläche ändern, dann braucht Prismglas ein Update.
@@ -50,7 +51,7 @@ Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original
 <details>
 <summary><b>Wie es funktioniert</b></summary>
 
-Ein kleiner Starter hängt eine DLL in die Windows-Oberfläche und tauscht die Hintergründe gegen Glas. Das Licht läuft über [OpenRGB](https://openrgb.org), unsichtbar gestartet, während du etwas einstellst. Ein kleiner Windows-Dienst regelt die Lüfter nach der CPU-Temperatur; ab 90 °C laufen sie mit 100 %, und wenn etwas ausfällt, übernimmt das BIOS. Mehr in [NOTES.md](NOTES.md).
+Ein kleiner Starter hängt eine DLL in die Windows-Oberfläche und tauscht die Hintergründe gegen Glas. Das Licht läuft über [OpenRGB](https://openrgb.org), unsichtbar gestartet, während du etwas einstellst. Ein kleiner Windows-Dienst regelt die Lüfter nach der CPU-Temperatur; ab 90 °C laufen sie mit 100 %, und wenn etwas ausfällt, übernimmt das BIOS. Mehr in den [technischen Notizen](NOTES.md) (Englisch).
 
 </details>
 

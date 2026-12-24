@@ -153,6 +153,7 @@ fn run(opts: &Opts) -> Result<(), String> {
     tray::spawn(opts.config.clone());
     folders::spawn(&cfg);
     apply_rgb();
+    std::thread::spawn(usage);
     // Hosts always get the explicit config path (an AppContainer cannot rely on %APPDATA%); logs then go next to it.
     let (dll2, data2, cfg2) = (dll.clone(), format!("{me};{trace};0;{}", cfg.display()), cfg.clone());
     // Own thread: Settings is often suspended in the background and must not hold up the Start menu.
@@ -186,6 +187,13 @@ fn run(opts: &Opts) -> Result<(), String> {
         wait_exit(pid);
         println!("explorer pid {pid} ended, waiting for the new one");
     }
+}
+
+/// Writes down what uses the processor and the memory, for the tile in the app. Stays on this PC; `usage=off` in the app's settings ends it.
+fn usage() {
+    let dir = |v: &str| std::env::var_os(v).map(|d| PathBuf::from(d).join("prismglas"));
+    let (Some(local), Some(roaming)) = (dir("LOCALAPPDATA"), dir("APPDATA")) else { return };
+    prismglas_sys::usage::record(&local.join("usage.txt"), || !has(&roaming.join("app.txt"), "usage", "off"));
 }
 
 /// Once at start: `prismglas.exe --apply` restores the saved lighting (headless, ends itself). Only if a state was

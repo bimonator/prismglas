@@ -2,9 +2,9 @@
 
 **One small app for Windows 11 instead of a pile of vendor tools.** Glass look, RGB lighting, fans, drivers and your PC's health in one window.
 
-**[Download for Windows 11](https://github.com/bimonator/prismglas/releases/latest)** · [Deutsch](README.de.md)
+**[Download for Windows 11](https://github.com/bimonator/prismglas/releases/latest)** · [Deutsch](docs/README.de.md)
 
-![Prismglas, Glass tab](docs/img/glas.png)
+![Prismglas, Glass tab](docs/img/glass.png)
 
 ## Why
 
@@ -15,11 +15,12 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 ## What you get
 
 - **Glass** for taskbar, Start menu, search, Windows Settings and the tab bar of File Explorer
-- **Lighting** for your motherboard and other devices OpenRGB supports (also PS4 and PS5 controllers), plus the Sharkoon SKILLER SGK25 keyboard, on a picture of your case
+- **Lighting** for your motherboard and other devices OpenRGB supports (also PS4 and PS5 controllers), plus the Sharkoon SKILLER SGK25 keyboard, on a picture of your case. On that keyboard you can paint your own pictures, key by key
 - **Automatic color**: the lights follow the running game or the screen
 - **Fans**: quiet, normal, full power or your own curve, smooth or in steps, following the processor or the warmer graphics card
-- **Drivers**: NVIDIA and Windows Update with one click
+- **Drivers**: NVIDIA and Windows Update with one click, a hint when new ones are out, and the BIOS page of your board
 - **Home**: your own tiles for temperatures, load, what fills your drives (with one-click cleanup), network, SSD health and batteries
+- **What uses the power**: which programs needed the processor and memory over days, with a hint for unknown ones that work hard
 - **Games**: start a Steam game with its own light color and full cooling
 - **More from your PC**: short tasks the app checks itself, explained in plain words
 - **Profiles** (gaming, work, night) switch fans, lights and glass in one click, in a dark or light app
@@ -40,7 +41,7 @@ Remove it under Settings, Apps. Set everything back to stock Windows with **Orig
 - Fan control needs a motherboard with an ITE chip (tested: IT8689E) and the free driver [PawnIO](https://pawnio.eu).
 - Automatic color stays in the background while it is on: about 5 MB, plus about 30 MB for the lighting engine while a color from the screen is shown.
 - Not every mouse, keyboard or headset lets other programs control its light.
-- What goes out: a look for updates and drivers, downloads you start, and a ping to 1.1.1.1 for the answer time on the Home tab. No account, no statistics.
+- What goes out: a look for updates and drivers, downloads you start, and a ping to 1.1.1.1 for the answer time on the Home tab. No account, no statistics. Which programs used the power is only written down on your PC, for 30 days, and can be switched off.
 - File Explorer only gets glass in the tab and address bar.
 - SSD health works for NVMe drives.
 - A Windows update can change the shell, then the glass needs an update of Prismglas.
@@ -50,7 +51,7 @@ Remove it under Settings, Apps. Set everything back to stock Windows with **Orig
 <details>
 <summary><b>How it works</b></summary>
 
-A small starter loads a DLL into the Windows shell and swaps the backgrounds for glass. Lighting runs through [OpenRGB](https://openrgb.org), started invisibly while you change something. A small Windows service drives the fans by CPU temperature; from 90 °C they run at 100 %, and if anything fails the BIOS takes over again. More in [NOTES.md](NOTES.md) (German).
+A small starter loads a DLL into the Windows shell and swaps the backgrounds for glass. Lighting runs through [OpenRGB](https://openrgb.org), started invisibly while you change something. A small Windows service drives the fans by CPU temperature; from 90 °C they run at 100 %, and if anything fails the BIOS takes over again. More in the [technical notes](docs/NOTES.md), plans in the [roadmap](docs/ROADMAP.md).
 
 </details>
 

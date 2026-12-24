@@ -9,3 +9,4 @@ pub mod rivals;
 pub mod screen;
 pub mod space;
 pub mod stats;
+pub mod usage;

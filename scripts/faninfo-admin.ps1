@@ -1,13 +1,13 @@
 # READ-ONLY fan/temperature dump. Start this in an ADMIN PowerShell (PawnIO needs elevation):
 #   powershell -ExecutionPolicy Bypass -File scripts\faninfo-admin.ps1
-# Writes app-test\faninfo.txt (text + JSON). Needs target-l\release\examples\faninfo.exe
-# (cargo build --release --target-dir target-l -p prismglas-fan --examples) and the modules
+# Writes app-test\faninfo.txt (text + JSON). Needs target\release\examples\faninfo.exe
+# (cargo build --release -p prismglas-fan --examples) and the modules
 # (scripts\get-pawnio-modules.ps1). Nothing is written to the hardware.
 param([string]$Modules = '')
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$exe  = Join-Path $root 'target-l\release\examples\faninfo.exe'
+$exe  = Join-Path $root 'target\release\examples\faninfo.exe'
 $out  = Join-Path $root 'app-test\faninfo.txt'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe - build it first." }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null

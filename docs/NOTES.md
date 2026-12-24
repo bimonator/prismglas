@@ -1,9 +1,21 @@
-# glasleiste - Notes
+# Technical notes
 
-Private Rust rebuild of TranslucentTB's core idea (own code, GPL reference only read).
-Acrylic taskbar on Windows 11 (XAML taskbar) via XAML Diagnostics.
+How Prismglas works inside, and what was learned on the way. The project began as "glasleiste" (glass taskbar), a rebuild of TranslucentTB's
+core idea in Rust (own code, the GPL source was only read); the starter, its DLL and its config folder still carry that name.
 
-## Layout
+## Folders
+| Folder | What it is |
+|---|---|
+| `prismglas-app` | the window, `prismglas.exe`; also applies and follows the lights in the background |
+| `glasleiste` | starter with the tray icon, always running; also writes down the power use |
+| `glasleiste-tap` | DLL inside the Windows shell that paints the glass |
+| `prismglas-rgb` | lighting: OpenRGB client and the SGK25 keyboard |
+| `prismglas-fan`, `prismglas-fansvc` | fan control and its Windows service |
+| `prismglas-sys` | what the app reads from the PC: drives, drivers, network, games, power use |
+| `prismglas-setup` | installer, a workspace of its own |
+| `scripts` | build, release, downloads |
+
+## Starter and DLL
 - `glasleiste-tap` (cdylib `glasleiste_tap.dll`): loaded into explorer.exe by XAML Diagnostics.
   Exports `DllGetClassObject`, `DllCanUnloadNow` (always S_FALSE). `TapSite` (IObjectWithSite) ->
   `Watcher` (IVisualTreeServiceCallback2).
@@ -22,7 +34,6 @@ Acrylic taskbar on Windows 11 (XAML taskbar) via XAML Diagnostics.
 - An element whose effective mode is `default` is not touched (original restored). Taskbar `mode=default` does not
   stop Start/search from being styled (`start=on` + `start_mode=acrylic`); line/battery still follow the taskbar mode.
 - Code: `Config::{taskbar,start,search}_look()` (config.rs); `apply` picks by `Background.start/search`.
-- `glasleiste-settings` only knows the old keys; it keeps the new ones as unknown lines when saving.
 
 ## Binding decision
 `windows` 0.62.2 has no `Windows.UI.Xaml` (AcrylicBrush, Shapes.Rectangle) and no xamlOM
@@ -80,9 +91,8 @@ and `line=off` (default) its Fill becomes a transparent SolidColorBrush; origina
 ## Tray icon (starter, `glasleiste/src/tray.rs`)
 `run` spawns a thread with a hidden top-level window (not message-only: needs the `TaskbarCreated` broadcast),
 classic `Shell_NotifyIconW` callbacks, icon = icon 1 of the exe. Double click or
-menu "Settings" starts `prismglas.exe` (fallback `glasleiste-settings.exe`; same folder; `--config` passed on; `run` also starts `prismglas.exe --apply` once if lights.txt or the old rgb.json exists), "Quit" =
-`process::exit` (DLL restores the taskbar). Settings app is single-instance (`Local\GlasleisteSettings` mutex,
-raises the existing window). `glasleiste tray-test` shows only the tray icon (no injection).
+menu "Settings" starts `prismglas.exe` (same folder; `--config` passed on; `run` also starts `prismglas.exe --apply` once if lights.txt or the old rgb.json exists), "Quit" =
+`process::exit` (DLL restores the taskbar). `glasleiste tray-test` shows only the tray icon (no injection).
 
 ## Battery readout in the taskbar (`battery=on|off`, DLL default off, the app writes on)
 Looks and behaves like the overlay of WirelessBattery.exe, but is a real XAML element (child 0 of every `SystemTrayFrameGrid`),
@@ -157,13 +167,13 @@ Own look via `search_mode`/`search_tint` (default: follows the Start menu); gate
   (toggles! check the foreground process is SearchHost), compare screenshots for `mode=default` / `acrylic` / `start=off`.
 
 ## prismglas-app (`prismglas.exe`, egui/eframe glow)
-Window with tabs Glas / Beleuchtung / Lüfter / Über; replaces `glasleiste-settings` (stays as fallback). Writes
+Window with the tabs Home / Glass / Lighting / Fans / Drivers / Settings. Writes
 `config.txt` (150 ms debounce, atomic, comments + unknown keys kept; keys `mode tint start line battery (kept, default on) start_mode
 start_tint search_mode search_tint settings settings_mode settings_tint explorer`; no `search_*` keys = "search follows Start menu"). Lighting state:
 `%APPDATA%\prismglas\rgb.json`; UI language: `%APPDATA%\prismglas\app.txt`. All `prismglas_rgb` calls run in one worker thread.
 OpenRGB: `%LOCALAPPDATA%\prismglas\openrgb` (`scripts\get-openrgb.ps1`) or `--openrgb-dir`.
 Options: `--apply` (headless, errors -> `%LOCALAPPDATA%\prismglas\apply.log`; `glasleiste run` starts it once if lights.txt or the old rgb.json exists),
-`--config`, `--rgb-config`, `--openrgb-dir`, `--fan-config`, `--tab glas|licht|fans|ueber`, `--lang de|en`, `--demo` (fake devices).
+`--config`, `--rgb-config`, `--openrgb-dir`, `--fan-config`, `--tab overview|glass|lighting|fans|drivers|settings`, `--lang de|en`, `--demo` (fake devices).
 Single instance via `Local\Prismglas` + window class `Window Class` (winit default) / title `Prismglas`.
 No own manifest (rustc already embeds one; a second one breaks the link); winit sets per-monitor DPI at runtime.
 Addressable headers (Gigabyte D_LED1/2: type linear, min 0, max 1024, count 0 until resized): `RgbManager::apply_sized` sends RESIZEZONE per zone name, re-reads the controller, then plans the native mode as before. LED counts per zone name live in rgb.json (`zone_leds`, default 30); worker and `--apply` share `rgbwork::apply_state`. `rgbtest zones|live N1 N2` for diagnosis. No Direct/30 fps animation (Direct and native modes are exclusive per controller).
@@ -172,12 +182,12 @@ UI rules (after unslop by Damir Sokolovsky, CC BY 4.0; credit also in `ui.rs` an
 Window: 940x700 start size, min 760x560, not maximized/fullscreen; no eframe persistence (nothing about the window is saved). Tab content scrolls (`ScrollArea::vertical`).
 Fans tab (`fans.rs` + `ui::curve_plot`): mode Quiet / Normal / Full power / Custom (custom starts from Normal) in `%APPDATA%\prismglas\fans.json` (`--fan-config`), hand-written flat JSON like rgb.json: `{"mode":"custom","curves":"CPU_FAN=30:25,50:40,...;SYS_FAN1=..."}` (`curves` optional, `*` = shared curve while no fan is known). 5 points, x 20-100 C strictly rising, y rising, never below `MIN_PCT` 20 (`normalize`, `drag_point`, `curve_percent`). The app talks to the fan service through `fansvc.rs`. Test: `--demo --test-instance --config app-test\k\config.txt --fan-config app-test\k\fans.json --tab fans`.
 
-## Lüfter: PawnIO (`prismglas-fan`, library, read-only by default)
+## Fans: PawnIO (`prismglas-fan`, library, read-only by default)
 Install PawnIO yourself (admin, Microsoft-signed driver, works with HVCI). Opening the device needs an **elevated** process
 (`pawnio_open` -> `0x80070005` otherwise = `FanError::AccessDenied`). Modules (`LpcIO.bin`, `IntelMSR.bin`, `COPYING`; LGPL-2.1, never in git):
 `scripts\get-pawnio-modules.ps1` (release 0.2.12, SHA256 `09698897ce19b92f1043a2e322cfcf0b1fe823e0b576971b178a65244fb0af9d`)
 -> `%LOCALAPPDATA%\prismglas\pawnio-modules` (`FanHardware::open(Some(dir))` overrides). `PawnIOLib.dll` is loaded at run time
-from `%ProgramFiles%\PawnIO`. Test: `target-l\release\examples\faninfo.exe [--json] [--modules dir]`; as admin: `scripts\faninfo-admin.ps1` -> `app-test\faninfo.txt`.
+from `%ProgramFiles%\PawnIO`. Test: `target\release\examples\faninfo.exe [--json] [--modules dir]`; as admin: `scripts\faninfo-admin.ps1` -> `app-test\faninfo.txt`.
 - Module API (source: PawnIO.Modules `LpcIO.p`/`IntelMSR.p`): LpcIO `ioctl_select_slot[0|1]` (0x2E/0x4E), `ioctl_pio_outb[port,val]`/`ioctl_pio_inb[port]`
   (only register port, 0x25C/D and BARs found by `ioctl_find_bars`), `ioctl_superio_inb/inw[reg]`, `ioctl_superio_outb[reg,val]`;
   IntelMSR `ioctl_read_msr[msr]` (allow-list, 0x1B1/0x1A2 ok). The module does NOT send the ITE entry key: we do (`87 01 55 55`, 0x4E ends `AA`) via `pio_outb`,
@@ -225,9 +235,9 @@ unique id, not index. A device-wide mode does not clear zone modes: zones withou
 Without it the app reads `rgb.json` of version 0.1. The board cannot know where a strip is, so the user places it (`identify` blinks one zone).
 **Sharkoon SKILLER SGK25** (258A:0049, `prismglas-rgb/src/keyboard.rs`): the id is shared by many keyboards and wrong *settings* reports (5 and 6) destroy some of
 them. Only feature report 8 is sent, the live picture of the LEDs (126 x RGB, not stored), and only to a keyboard that names itself so and declares exactly this
-report. Written after two open projects for sister models; tried on the real keyboard on 24.12.2026: a single picture is lost while an effect of its own runs, 20 in a row (50 ms apart) stay, after that single ones are enough. The device is opened once, asking for its name before every picture failed now and then. FN + right arrow brings its own effects back. It appears as device 1000 behind those of the server and shows
+report. Written after two open projects for sister models; tried on the real keyboard on 2026-12-24: a single picture is lost while an effect of its own runs, 20 in a row (50 ms apart) stay, after that single ones are enough. The device is opened once, asking for its name before every picture failed now and then. FN + right arrow brings its own effects back. It appears as device 1000 behind those of the server and shows
 only still pictures by itself (`Device::played`). Breathing, color cycle and rainbow are played by the background process (`follow.rs`, 20 pictures a second, `--follow`, or `--apply` stays);
-it reads `lights.txt` twice a second, waits while the automatic color is on, and ends itself once the effect no longer moves. Watched on the real keyboard on 24.12.2026: smooth, typing unaffected.
+it reads `lights.txt` twice a second, waits while the automatic color is on, and ends itself once the effect no longer moves. Watched on the real keyboard on 2026-12-24: smooth, typing unaffected.
 
 ## Automatic colour (`prismglas-app/src/follow.rs`)
 `lights_follow=off|game|screen` in app.txt. `--apply` (at login) stays as a background process if it is on, the window starts `--follow`; a mutex keeps it single, it
@@ -260,3 +270,16 @@ come from `*.download.nvidia.com`; the elevated side copies it to `%ProgramFiles
 `/quiet /open`. Anonymous first; a private repository answers 404, then `gh` (signed-in developer) is asked. The hash protects against broken or swapped
 downloads, not against a taken-over GitHub account: keep 2FA on.
 `prismglas_fan::VERSION` is the version of the fan service. Raise it only when the service changes, otherwise every update asks for administrator rights.
+
+## Power use over time (`prismglas-sys/src/usage.rs`)
+`glasleiste.exe run` has a thread of the lowest priority: every 30 s one `NtQuerySystemInformation` (about 2 ms), added up per program name and day.
+- `%LOCALAPPDATA%\prismglas\usage.txt`: `day=<days since 1970>|<samples>`, then `app=<name>|<cpu s>|<MB summed>|<peak MB>|<samples>|<path>`. 30 days, written every 5 min.
+- `usage=off` in `app.txt` stops it. Deleting the file starts over. No graphics card load per program.
+- A warning needs a minute of computing, 5 % of all of it, and Downloads/Temp or an unsigned file below `\Users\`. Programs in `\Windows\` are signed by catalogue, `signed` says no there, so they are left out.
+
+## Painted keyboard
+`KEYS` in `prismglas-rgb/src/keyboard.rs` maps key -> LED slot. Not checked key by key yet: left half after the sister model (`row + 6 * column`), arrows, right column and ISO keys are guessed.
+Saved as `keys=<RRGGBB per key>` below the `device=` line in `lights.txt`.
+
+## BIOS page
+The makers lock out programs (403, captcha), so the app never learns the newest version. `drivers::bios_url` builds the address from the board name; checked in a browser: Gigabyte, ASUS, MSI. ASRock unchecked.

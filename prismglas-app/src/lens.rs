@@ -77,10 +77,7 @@ void main() {
     vec2 q = f - n * k * k * k * u_lens.z * (u_lens.y < 0.5 ? 0.5 : 1.4);
     vec4 c = vec4(0.0);
     if (u_lens.y < 0.5) {
-        // Clear glass splits the colours a little at the rim.
-        vec2 s = n * k * k * 1.5;
-        vec4 m = at(q, 0.0);
-        c = vec4(at(q + s, 0.0).r, m.g, at(q - s, 0.0).b, m.a);
+        c = at(q, 0.0);
     } else {
         float lod = log2(1.0 + u_lens.y * 0.3);
         for (int i = 0; i < 24; i++) {

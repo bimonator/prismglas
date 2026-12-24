@@ -20,6 +20,7 @@ const STEPS: u32 = 5;
 const IDLE: Duration = Duration::from_secs(3);
 /// Sent again now and then: a device may have been plugged in or woken up.
 const AGAIN: Duration = Duration::from_secs(60);
+const LIST: Duration = Duration::from_secs(30);
 
 /// Between two pictures of a moving keyboard effect.
 const FRAME: Duration = Duration::from_millis(50);
@@ -69,13 +70,20 @@ fn between(a: Color, b: Color, k: u32, n: u32) -> Color {
 struct Lights {
     openrgb: PathBuf,
     server: Option<(RgbManager, Vec<(Device, String)>)>,
+    /// When the device list was read.
+    read: Instant,
 }
 
 impl Lights {
     fn start(&mut self) {
-        if self.server.is_none() {
-            self.server = RgbManager::start(&self.openrgb).and_then(|m| m.devices().map(|d| (config::device_keys(&d), d, m))).ok().map(|(k, d, m)| (m, d.into_iter().zip(k).collect()));
-        }
+        // Looked at again now and then: a wireless mouse may have woken up.
+        let m = match self.server.take() {
+            Some(s) if self.read.elapsed() < LIST => return self.server = Some(s),
+            Some((m, _)) => Ok(m),
+            None => RgbManager::start(&self.openrgb),
+        };
+        self.read = Instant::now();
+        self.server = m.and_then(|m| m.devices().map(|d| (config::device_keys(&d), d, m))).ok().map(|(k, d, m)| (m, d.into_iter().zip(k).collect()));
     }
 
     /// `live` = the colour changes often: only devices that do not store it.
@@ -131,7 +139,7 @@ pub fn run(p: &Paths) {
         }
         m
     };
-    let mut lights = Lights { openrgb: p.openrgb.clone(), server: None };
+    let mut lights = Lights { openrgb: p.openrgb.clone(), server: None, read: Instant::now() };
     let mut folders = (games::folders(), Instant::now());
     let mut cover: Option<(u32, Option<Color>)> = None;
     let mut shown: Option<(Color, Instant)> = None;

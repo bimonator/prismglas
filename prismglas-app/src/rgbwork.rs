@@ -1,10 +1,14 @@
 //! Worker thread for all `prismglas_rgb` calls (they block): the UI only sends commands and polls results.
 
-use crate::config::DeviceCfg;
-use prismglas_rgb::{Device, RgbError, RgbManager, ZoneEffect, ZoneInfo};
+use crate::config::{DeviceCfg, Kind};
+use prismglas_rgb::{Device, Rgb, RgbError, RgbManager, ZoneEffect, ZoneInfo};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// How often to look for new devices while there is nothing else to do.
+const LOOK: Duration = Duration::from_secs(2);
 
 pub enum Cmd {
     Apply { device: u32, cfg: DeviceCfg },
@@ -14,7 +18,7 @@ pub enum Cmd {
 }
 
 pub enum Msg {
-    /// Server is up, these devices exist (Motherboard first).
+    /// These devices exist (Motherboard first). Comes again when one was plugged in, woke up or went.
     Ready(Vec<Device>),
     /// Zones (connectors) per device index.
     Zones(Vec<(u32, Vec<ZoneInfo>)>),
@@ -32,6 +36,9 @@ pub struct Worker {
 
 /// Saved state onto a device: LED counts of the addressable connectors first, then the looks.
 pub fn apply_state(mgr: &RgbManager, device: u32, cfg: &DeviceCfg) -> Result<(), RgbError> {
+    if cfg.light.kind == Kind::Picture && !cfg.keys.is_empty() {
+        return mgr.picture(device, &cfg.keys.iter().map(|c| Rgb(c[0], c[1], c[2])).collect::<Vec<_>>(), cfg.light.brightness);
+    }
     let zones = mgr.zones(device)?;
     let own: Vec<ZoneEffect> = zones.iter().filter_map(|z| cfg.zone(&z.name)?.own.map(|l| ZoneEffect { zone: z.name.clone(), effect: l.effect(), brightness: l.brightness })).collect();
     mgr.apply_zones(device, cfg.light.effect(), cfg.light.brightness, &cfg.sizes_for(&zones), &own)
@@ -52,21 +59,34 @@ impl Worker {
                 let _ = msg_tx.send(m);
                 repaint();
             };
+            let tell = |m: &RgbManager, d: Vec<Device>| {
+                let zones = d.iter().filter_map(|d| m.zones(d.index).ok().map(|z| (d.index, z))).collect();
+                send(Msg::Zones(zones));
+                send(Msg::Ready(d));
+            };
             let mut mgr = match RgbManager::start(&dir).and_then(|m| m.devices().map(|d| (m, d))) {
                 Ok((m, d)) => {
-                    let zones = d.iter().filter_map(|d| m.zones(d.index).ok().map(|z| (d.index, z))).collect();
-                    send(Msg::Ready(sort_devices(d)));
-                    send(Msg::Zones(zones));
+                    tell(&m, d);
                     m
                 }
                 Err(e) => return send(Msg::Failed(e.to_string())),
             };
+            let mut ids = mgr.ids().unwrap_or_default();
             let mut queue: Vec<Cmd> = Vec::new();
             loop {
                 if queue.is_empty() {
-                    match cmd_rx.recv() {
+                    match cmd_rx.recv_timeout(LOOK) {
                         Ok(c) => queue.push(c),
-                        Err(_) => break,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            if let Some(now) = mgr.ids().ok().filter(|now| *now != ids) {
+                                if let Ok(d) = mgr.devices() {
+                                    ids = now;
+                                    tell(&mgr, d);
+                                }
+                            }
+                            continue;
+                        }
                     }
                 }
                 queue.extend(cmd_rx.try_iter());

@@ -275,10 +275,12 @@ pub enum Kind {
     Breathing,
     Cycle,
     Rainbow,
+    /// Own colour for every key (`DeviceCfg::keys`), only on a keyboard that can do it.
+    Picture,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Off, Kind::Static, Kind::Breathing, Kind::Cycle, Kind::Rainbow];
+    pub const ALL: [Kind; 6] = [Kind::Off, Kind::Static, Kind::Breathing, Kind::Cycle, Kind::Rainbow, Kind::Picture];
     fn name(self) -> &'static str {
         match self {
             Kind::Off => "off",
@@ -286,13 +288,14 @@ impl Kind {
             Kind::Breathing => "breathing",
             Kind::Cycle => "cycle",
             Kind::Rainbow => "rainbow",
+            Kind::Picture => "picture",
         }
     }
     fn parse(s: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.name() == s.to_ascii_lowercase())
     }
     pub fn uses_color(self) -> bool {
-        matches!(self, Kind::Static | Kind::Breathing)
+        matches!(self, Kind::Static | Kind::Breathing | Kind::Picture)
     }
     pub fn uses_speed(self) -> bool {
         matches!(self, Kind::Breathing | Kind::Cycle | Kind::Rainbow)
@@ -320,7 +323,7 @@ impl Light {
         let speed = self.speed;
         match self.kind {
             Kind::Off => Effect::Off,
-            Kind::Static => Effect::Static(color),
+            Kind::Static | Kind::Picture => Effect::Static(color),
             Kind::Breathing => Effect::Breathing { color, speed },
             Kind::Cycle => Effect::ColorCycle { speed },
             Kind::Rainbow => Effect::Rainbow { speed },
@@ -389,6 +392,19 @@ pub struct DeviceCfg {
     pub key: String,
     pub light: Light,
     pub zones: Vec<ZoneCfg>,
+    /// Painted keys, in the order of `prismglas_rgb::keyboard::KEYS`. Kept while another effect is on.
+    pub keys: Vec<[u8; 3]>,
+}
+
+/// More would not be a keyboard.
+const MAX_KEYS: usize = 256;
+
+/// `FF0000000000...`, six digits per key. Anything else = nothing painted.
+fn parse_keys(s: &str) -> Vec<[u8; 3]> {
+    if s.len() % 6 != 0 || s.len() > MAX_KEYS * 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Vec::new();
+    }
+    s.as_bytes().as_chunks::<6>().0.iter().map(|c| std::array::from_fn(|i| std::str::from_utf8(&c[2 * i..2 * i + 2]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0))).collect()
 }
 
 impl DeviceCfg {
@@ -469,7 +485,8 @@ impl RgbState {
             let name = f.next().unwrap_or_default().to_string();
             match (k, s.devices.last_mut()) {
                 _ if name.is_empty() => {}
-                ("device", _) => s.devices.push(DeviceCfg { key: name, light: Light::parse(f).unwrap_or_default(), zones: Vec::new() }),
+                ("device", _) => s.devices.push(DeviceCfg { key: name, light: Light::parse(f).unwrap_or_default(), zones: Vec::new(), keys: Vec::new() }),
+                ("keys", Some(d)) => d.keys = parse_keys(&name),
                 ("zone", Some(d)) => {
                     let leds = f.next().and_then(|v| v.parse().ok());
                     let place = f.next().and_then(|v| Place::ALL.into_iter().find(|p| p.name() == v));
@@ -485,6 +502,9 @@ impl RgbState {
         let mut o = String::new();
         for d in &self.devices {
             o += &format!("device={}|{}\n", d.key, d.light.text());
+            if !d.keys.is_empty() {
+                o += &format!("keys={}\n", d.keys.iter().map(|[r, g, b]| format!("{r:02X}{g:02X}{b:02X}")).collect::<String>());
+            }
             for z in &d.zones {
                 let leds = z.leds.map(|n| n.to_string()).unwrap_or_default();
                 o += &format!("zone={}|{leds}|{}|{}\n", z.name, z.place.map_or("", Place::name), z.own.map(|l| l.text()).unwrap_or_default());
@@ -497,7 +517,7 @@ impl RgbState {
     fn parse_v1(text: &str) -> Option<RgbState> {
         let get = |k: &str| json_get(text, k);
         let parts = [get("effect")?, get("color").unwrap_or_default(), get("speed").unwrap_or_default(), get("brightness").unwrap_or_default()];
-        let mut d = DeviceCfg { key: field(&get("device_name")?), light: Light::parse(parts.iter().map(String::as_str))?, zones: Vec::new() };
+        let mut d = DeviceCfg { key: field(&get("device_name")?), light: Light::parse(parts.iter().map(String::as_str))?, zones: Vec::new(), keys: Vec::new() };
         for (n, c) in get("zone_leds").unwrap_or_default().split(',').filter_map(|e| e.split_once('=')) {
             d.zone_mut(n.trim()).leds = c.trim().parse().ok();
         }
@@ -525,6 +545,7 @@ pub enum Widget {
     Profiles,
     Games,
     Learn,
+    Usage,
     Temp,
     Cpu,
     Memory,
@@ -539,15 +560,16 @@ pub enum Widget {
 }
 
 impl Widget {
-    pub const ALL: [Widget; 14] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Temp, Widget::Space, Widget::Fans, Widget::Network, Widget::Programs, Widget::Disks, Widget::Batteries, Widget::Pc];
+    pub const ALL: [Widget; 15] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Usage, Widget::Temp, Widget::Space, Widget::Fans, Widget::Network, Widget::Programs, Widget::Disks, Widget::Batteries, Widget::Pc];
     /// Shown until the user picks: without the three that are for the curious.
-    pub const DEFAULT: [Widget; 12] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Temp, Widget::Space, Widget::Network, Widget::Disks, Widget::Batteries, Widget::Pc];
+    pub const DEFAULT: [Widget; 13] = [Widget::Profiles, Widget::Games, Widget::Learn, Widget::Cpu, Widget::Memory, Widget::Gpu, Widget::Usage, Widget::Temp, Widget::Space, Widget::Network, Widget::Disks, Widget::Batteries, Widget::Pc];
 
     pub fn key(self) -> &'static str {
         match self {
             Widget::Profiles => "profiles",
             Widget::Games => "games",
             Widget::Learn => "learn",
+            Widget::Usage => "usage",
             Widget::Temp => "temp",
             Widget::Cpu => "cpu",
             Widget::Memory => "memory",
@@ -601,6 +623,8 @@ pub struct Prefs {
     pub aio: bool,
     /// The lights change by themselves. The starter reads this line too.
     pub follow: Follow,
+    /// The tray program writes down what uses the processor and the memory.
+    pub usage: bool,
     /// Version whose news were shown last, empty on the first start.
     pub seen: String,
     /// Control center tiles that are on, top to bottom.
@@ -624,7 +648,7 @@ impl Prefs {
             },
         );
         let seen = t.lines().find_map(|l| l.trim().strip_prefix("seen=")).unwrap_or_default().to_string();
-        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), keep_lights: has("lights_when_off=on"), autostart: !has("autostart=off"), no_lights: has("lights=none"), aio: has("cooler=water"), follow: Follow::ALL.into_iter().find(|f| has(&format!("lights_follow={}", f.name()))).unwrap_or(Follow::Off), seen, widgets }
+        Prefs { german: has("lang=de"), updates: !has("updates=off"), light: has("theme=light"), keep_lights: has("lights_when_off=on"), autostart: !has("autostart=off"), no_lights: has("lights=none"), aio: has("cooler=water"), follow: Follow::ALL.into_iter().find(|f| has(&format!("lights_follow={}", f.name()))).unwrap_or(Follow::Off), usage: !has("usage=off"), seen, widgets }
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let widgets: Vec<&str> = self.widgets.iter().map(|w| w.key()).collect();
@@ -634,7 +658,7 @@ impl Prefs {
         let autostart = if self.autostart { "on" } else { "off" };
         let lights = if self.no_lights { "none" } else { "on" };
         let cooler = if self.aio { "water" } else { "fan" };
-        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nlights_when_off={keep}\nautostart={autostart}\nlights={lights}\ncooler={cooler}\nlights_follow={}\nseen={}\nwidgets={}\n", self.follow.name(), self.seen, widgets.join(",")))
+        write_atomic(path, &format!("lang={lang}\nupdates={updates}\ntheme={theme}\nlights_when_off={keep}\nautostart={autostart}\nlights={lights}\ncooler={cooler}\nlights_follow={}\nusage={}\nseen={}\nwidgets={}\n", self.follow.name(), if self.usage { "on" } else { "off" }, self.seen, widgets.join(",")))
     }
 }
 
@@ -725,7 +749,12 @@ mod tests {
         *d.zone_mut("D_LED1") = ZoneCfg { name: "D_LED1".into(), leds: Some(24), place: Some(Place::Front), own: Some(own) };
         d.zone_mut("LED_C1").place = Some(Place::Top);
         s.device_mut("RAM #2");
+        s.device_mut("SKILLER SGK25").keys = vec![[1, 2, 255], [0, 0, 0]];
+        s.device_mut("SKILLER SGK25").light.kind = Kind::Picture;
         assert_eq!(RgbState::parse(&s.to_text()), s);
+        for bad in ["12345", "GG0000", "é0000"] {
+            assert!(RgbState::parse(&format!("device=K|picture\nkeys={bad}\n")).devices[0].keys.is_empty(), "{bad}");
+        }
         let d = s.device("B760 GAMING X DDR4").unwrap();
         assert_eq!((d.light_of("D_LED1"), d.light_of("LED_C1").kind), (own, Kind::Off));
         let t = RgbState::parse("zone=lost|1\njunk\ndevice=A|breathing|FF0000|900\nzone=Z|x|moon|nope\ndevice=\n");
@@ -761,8 +790,8 @@ mod tests {
     #[test]
     fn prefs_default_to_english() {
         let p = tmp("prefs");
-        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, keep_lights: false, autostart: true, no_lights: false, aio: false, follow: Follow::Off, seen: String::new(), widgets: Widget::DEFAULT.to_vec() });
-        let g = Prefs { german: true, updates: false, light: true, keep_lights: true, autostart: false, no_lights: true, aio: true, follow: Follow::Game, seen: "0.5.0".into(), widgets: vec![Widget::Network, Widget::Temp] };
+        assert_eq!(Prefs::load(&p), Prefs { german: false, updates: true, light: false, keep_lights: false, autostart: true, no_lights: false, aio: false, follow: Follow::Off, usage: true, seen: String::new(), widgets: Widget::DEFAULT.to_vec() });
+        let g = Prefs { german: true, updates: false, light: true, keep_lights: true, autostart: false, no_lights: true, aio: true, follow: Follow::Game, usage: false, seen: "0.5.0".into(), widgets: vec![Widget::Network, Widget::Temp] };
         g.save(&p).unwrap();
         assert_eq!(Prefs::load(&p), g);
     }

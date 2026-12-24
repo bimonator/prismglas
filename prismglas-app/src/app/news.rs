@@ -5,12 +5,12 @@ use crate::update::{REPO, VERSION};
 use prismglas_sys::drivers::pct;
 
 const NEWS: [(ui::Icon, &str, &str); 6] = [
-    (ui::Icon::Fan, "Dein PC-Gehäuse als Bild, mit Lüfter oder Wasserkühlung", "Your PC case as a picture, with fan or water cooling"),
+    (ui::Icon::Bulb, "Male eigene Bilder auf die Tastatur, Taste für Taste (SKILLER SGK25)", "Paint your own pictures on the keyboard, key by key (SKILLER SGK25)"),
+    (ui::Icon::Chip, "Sieh über Tage, welche Programme Leistung fressen", "See over days which programs use the power"),
+    (ui::Icon::Download, "Neue Treiber melden sich oben in der Leiste", "New drivers show up in the bar at the top"),
+    (ui::Icon::Board, "Unter „Treiber“ geht es direkt zum passenden BIOS", "\"Drivers\" leads straight to the matching BIOS"),
     (ui::Icon::Game, "Das Licht folgt von selbst dem Spiel oder dem Bildschirm", "The lights follow the game or the screen by themselves"),
-    (ui::Icon::Bulb, "Farben und Effekte für die Sharkoon SKILLER SGK25 übers Kabel", "Colors and effects for the Sharkoon SKILLER SGK25 over the cable"),
-    (ui::Icon::Screen, "Echtes Glas: was darunter liegt, schimmert durch", "Real glass: what lies below shines through"),
-    (ui::Icon::Taskbar, "Die Glas-Seite erklärt, was welches Fenster ist", "The Glass page explains which window is which"),
-    (ui::Icon::Disk, "Spiele aller großen Shops werden auf jedem Laufwerk erkannt", "Games of all big shops are recognized on every drive"),
+    (ui::Icon::Screen, "Ruhigere Knöpfe, und kabellose Mäuse werden sicher gefunden", "Calmer buttons, and wireless mice are found reliably"),
 ];
 
 /// Windows cuts longer addresses.

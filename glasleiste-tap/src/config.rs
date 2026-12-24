@@ -23,7 +23,7 @@ pub struct Config {
     pub mode: Mode,
     /// R, G, B, A
     pub tint: [u8; 4],
-    /// Parsed but unused: `mode=blur` falls back to acrylic (see NOTES.md).
+    /// Parsed but unused: `mode=blur` falls back to acrylic (see docs/NOTES.md).
     pub blur: Option<f32>,
     /// `start=on`: Start menu / Search get the same background (default off).
     pub start: bool,

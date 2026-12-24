@@ -1,7 +1,7 @@
 //! Look of the app: Windows 11 acrylic window, iOS 26 feel, calm graphite chrome with one blue accent.
 //! Design rules after unslop by Damir Sokolovsky (CC BY 4.0): 4 px grid, one neutral ramp, three text roles,
 //! hairlines instead of glows, nested radii, one ease-out curve (<= 200 ms, only on state changes). Nothing loops except the skeleton while something loads.
-//! By the owner's wish: glass surfaces really bend and frost what lies below them (`lens.rs`), and controls wiggle once when the pointer arrives.
+//! By the owner's wish: glass surfaces really bend and frost what lies below them (`lens.rs`), and controls get a little wider while the pointer is on them.
 //! Everything is painted by hand on a semi-transparent window; egui repaints only while an animation runs.
 
 use eframe::egui::{
@@ -185,6 +185,7 @@ pub fn setup(ctx: &egui::Context) {
         s.spacing.interact_size.y = 32.0;
         s.spacing.scroll = egui::style::ScrollStyle::floating();
         s.animation_time = ANIM;
+        s.interaction.tooltip_delay = 0.15;
         s.text_styles.insert(egui::TextStyle::Heading, FontId::new(16.0, FontFamily::Name(SEMIBOLD.into())));
         for (st, size) in [(egui::TextStyle::Body, 14.0), (egui::TextStyle::Button, 14.0), (egui::TextStyle::Small, 12.0)] {
             if let Some(f) = s.text_styles.get_mut(&st) {
@@ -200,7 +201,7 @@ fn hand(ui: &Ui, r: &Response) {
     }
 }
 
-/// Windows' own switch "Animation effects": off = nothing wiggles.
+/// Windows' own switch "Animation effects": off = nothing widens.
 fn calm() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
     static CALM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -212,25 +213,10 @@ fn calm() -> bool {
     })
 }
 
-/// -1..1, swings out once after the pointer arrived, else 0.
-fn wiggle(ui: &Ui, r: &Response) -> f32 {
-    let (id, now, over) = (r.id.with("wiggle"), ui.input(|i| i.time), r.hovered() && ui.is_enabled());
-    let (was, mut since) = ui.data(|d| d.get_temp(id)).unwrap_or((false, f64::NEG_INFINITY));
-    if over != was {
-        since = if over { now } else { since };
-        ui.data_mut(|d| d.insert_temp(id, (over, since)));
-    }
-    let t = (now - since) as f32 / 0.5;
-    if t >= 1.0 || calm() {
-        return 0.0;
-    }
-    ui.ctx().request_repaint();
-    (t * std::f32::consts::TAU * 2.5).sin() * (1.0 - t).powi(2)
-}
-
-/// Text around `c`, turned by `angle`.
-fn tilted(p: &Painter, c: egui::Pos2, g: Arc<egui::Galley>, col: Color32, angle: f32) {
-    p.add(egui::epaint::TextShape::new(c - g.size() / 2.0, g, col).with_angle_and_anchor(angle, Align2::CENTER_CENTER));
+/// 0..1, eased: how much a control has opened up under the pointer. It widens calmly and stays so until the pointer leaves.
+fn swell(ui: &Ui, r: &Response) -> f32 {
+    let t = anim(ui, r.id.with("swell"), r.hovered() && ui.is_enabled(), 0.18);
+    if calm() { 0.0 } else { t }
 }
 
 /// Frosted glass over whatever was painted before it.
@@ -239,8 +225,8 @@ pub fn frosted(rect: Rect, radius: f32) -> Shape {
 }
 
 /// Clear glass that slides over labels: only its rim bends them.
-fn clear_glass(rect: Rect) -> Shape {
-    lens::shape(rect, Lens { radius: rect.height() / 2.0, blur: 0.0, rim: rect.height() * 0.2, tint: Color32::TRANSPARENT })
+fn clear_glass(rect: Rect, bend: f32) -> Shape {
+    lens::shape(rect, Lens { radius: rect.height() / 2.0, blur: 0.0, rim: (rect.height() * 0.2 * bend).max(0.01), tint: Color32::TRANSPARENT })
 }
 
 /// Eased 0..1 animation toward `v`: the one curve used everywhere (ease-out).
@@ -248,9 +234,9 @@ fn anim(ui: &Ui, id: egui::Id, v: bool, secs: f32) -> f32 {
     ui.ctx().animate_bool_with_time_and_easing(id, v, secs, egui::emath::easing::cubic_out)
 }
 
-/// What was clicked gives way while held and eases back: `by` px at full press.
+/// Under the pointer a bit wider; what was clicked gives way while held and eases back: `by` px at full press.
 fn pressed(ui: &Ui, resp: &Response, rect: Rect, by: f32) -> Rect {
-    rect.shrink(by * anim(ui, resp.id.with("press"), resp.is_pointer_button_down_on(), FAST))
+    rect.expand2(vec2(3.0, 1.5) * swell(ui, resp)).shrink(by * anim(ui, resp.id.with("press"), resp.is_pointer_button_down_on(), FAST))
 }
 
 /// Content pops in (rises 12 px, fades) whenever `key` differs from the frame before. Not when it first appears.
@@ -312,6 +298,15 @@ pub fn rrect_grad(rect: Rect, r: f32, cols: usize, f: impl Fn(f32, f32) -> Color
 
 /// Card: flat surface (white 7 %), hairline 9 %, radius 16, padding 16. Depth only from the surface step.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    surface(ui, false, add)
+}
+
+/// Card that answers to the pointer: a little wider and lighter while it is on it.
+pub fn card_live<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    surface(ui, true, add)
+}
+
+fn surface<R>(ui: &mut Ui, live: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let slot = ui.painter().add(Shape::Noop);
     let out = Frame::new().inner_margin(16).show(ui, |ui| {
         let width = ui.available_width();
@@ -319,8 +314,23 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     });
     let rect = out.response.rect;
-    ui.painter().set(slot, Shape::Vec(vec![Shape::rect_filled(rect, 16, mix(Color32::from_white_alpha(18), Color32::from_white_alpha(175))), Shape::rect_stroke(rect, 16, Stroke::new(1.0, w(23)), StrokeKind::Inside)]));
+    let t = if live { anim(ui, out.response.id.with("live"), ui.rect_contains_pointer(rect), 0.18) } else { 0.0 };
+    let rect = rect.expand2(vec2(4.0, 1.5) * if calm() { 0.0 } else { t });
+    ui.painter().set(slot, Shape::Vec(vec![Shape::rect_filled(rect, 16, mix(Color32::from_white_alpha(18 + (8.0 * t) as u8), Color32::from_white_alpha(175 + (40.0 * t) as u8))), Shape::rect_stroke(rect, 16, Stroke::new(1.0, w(23 + (30.0 * t) as u8)), StrokeKind::Inside)]));
     out.inner
+}
+
+/// Line of a list that gets a soft, slightly wider field while the pointer is on it.
+pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let slot = ui.painter().add(Shape::Noop);
+    let r = ui.horizontal(add);
+    let rect = r.response.rect;
+    let t = anim(ui, r.response.id.with("row"), ui.rect_contains_pointer(rect), 0.14);
+    if t > 0.0 {
+        let grow = if calm() { 8.0 } else { 2.0 + 6.0 * t };
+        ui.painter().set(slot, Shape::rect_filled(rect.expand2(vec2(grow, 2.0)), 8, w((18.0 * t) as u8)));
+    }
+    r.inner
 }
 
 /// Secondary text (62 %).
@@ -352,10 +362,10 @@ pub fn num_text(p: &Painter, right: egui::Pos2, s: &str, size: f32, color: Color
     }
 }
 
-fn knob(p: &Painter, c: egui::Pos2, r: f32) {
-    let rect = Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r));
+fn knob(p: &Painter, c: egui::Pos2, r: f32, wider: f32) {
+    let rect = Rect::from_center_size(c, vec2(2.0 * r + wider, 2.0 * r));
     p.add(Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(rect, r));
-    p.circle_filled(c, r, Color32::WHITE);
+    p.rect_filled(rect, r, Color32::WHITE);
 }
 
 /// iOS switch, 44x24 pill. True in `Response::changed()` when flipped.
@@ -373,7 +383,9 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     let p = ui.painter();
     p.rect_filled(r, 12, w(40).lerp_to_gamma(on_col, t));
     p.rect_stroke(r, 12, Stroke::new(1.0, w(23)), StrokeKind::Inside);
-    knob(p, pos2(r.left() + 12.0 + 20.0 * t + 2.0 * wiggle(ui, &resp), r.center().y), 10.0);
+    // Under the pointer the knob stretches towards the other side.
+    let more = 5.0 * swell(ui, &resp);
+    knob(p, pos2(r.left() + 12.0 + 20.0 * t + more * (0.5 - t), r.center().y), 10.0, more);
     focus_ring(p, &resp, rect, 12.0);
     resp
 }
@@ -411,7 +423,7 @@ pub fn slider(ui: &mut Ui, v: &mut u8, width: f32) -> Response {
     let p = ui.painter();
     p.rect_filled(Rect::from_min_max(pos2(x0 - 10.0, cy - 2.0), pos2(x1 + 10.0, cy + 2.0)), 2, w(40));
     p.rect_filled(Rect::from_min_max(pos2(x0 - 10.0, cy - 2.0), pos2(kx, cy + 2.0)), 2, fill);
-    knob(p, pos2(kx, cy), kr);
+    knob(p, pos2(kx, cy), kr + 1.0 * swell(ui, &resp), 0.0);
     if resp.has_focus() {
         p.circle_stroke(pos2(kx, cy), 12.0, Stroke::new(2.0, text()));
     }
@@ -479,13 +491,19 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     }
     p.rect_filled(thumb, ih / 2.0, mix(Color32::from_white_alpha(if enabled { 30 } else { 16 }), Color32::from_white_alpha(200)));
     for (i, (_, label)) in items.iter().enumerate() {
-        let k = ks[i].max(if resps[i].hovered() && enabled { 0.5 } else { 0.0 });
-        let col = text2().lerp_to_gamma(text(), k);
-        tilted(p, segs[i].center(), p.layout_no_wrap((*label).into(), FontId::proportional(14.0), col), col, 0.10 * wiggle(ui, &resps[i]));
+        // A soft field opens up behind the label the pointer is on.
+        let hv = anim(ui, resps[i].id.with("h"), resps[i].hovered() && enabled, 0.18) * (1.0 - ks[i]);
+        if hv > 0.0 {
+            p.rect_filled(segs[i].shrink2(vec2(segs[i].width() * 0.18 * (1.0 - hv), 1.0)), ih / 2.0, w((18.0 * hv) as u8));
+        }
+        let col = text2().lerp_to_gamma(text(), ks[i].max(hv * 0.8));
+        let g = p.layout_no_wrap((*label).into(), FontId::proportional(14.0), col);
+        p.galley(segs[i].center() - g.size() / 2.0, g, col);
         focus_ring(p, &resps[i], segs[i], ih / 2.0);
     }
-    // On top of the labels: they bend while it slides over them.
-    p.add(clear_glass(thumb));
+    // On top of the labels: they bend while it slides over them. At rest it must not touch them, the foot of a g reaches into the rim.
+    let moving = if drag.is_some() { 1.0 } else { ((tx - left - to).abs() / 12.0).min(1.0) };
+    p.add(clear_glass(thumb, moving));
     changed
 }
 
@@ -496,13 +514,12 @@ pub fn pill_button(ui: &mut Ui, text: &str, primary: bool, min_w: f32) -> Respon
     let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(min_w), 32.0), Sense::click());
     hand(ui, &resp);
     let hov = anim(ui, resp.id, resp.hovered(), FAST);
-    let sway = wiggle(ui, &resp);
-    let r = pressed(ui, &resp, rect, 2.0).translate(vec2(1.5 * sway, 0.0));
+    let r = pressed(ui, &resp, rect, 2.0);
     let fill = if primary { ACCENT.lerp_to_gamma(Color32::BLACK, hov * 0.12) } else { w(20 + (hov * 14.0) as u8) };
     let p = ui.painter();
     p.rect_filled(r, 10, fill);
     p.rect_stroke(r, 10, Stroke::new(1.0, w(if primary { 40 } else { 28 })), StrokeKind::Inside);
-    tilted(p, r.center(), g, col, 0.05 * sway);
+    p.galley(r.center() - g.size() / 2.0, g, col);
     focus_ring(p, &resp, rect, 10.0);
     resp
 }
@@ -512,7 +529,7 @@ pub fn swatch(ui: &mut Ui, c: [u8; 3], selected: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
     hand(ui, &resp);
     let t = anim(ui, resp.id, selected, ANIM);
-    let r = if resp.is_pointer_button_down_on() { 9.0 } else { 10.0 + 1.5 * wiggle(ui, &resp) };
+    let r = if resp.is_pointer_button_down_on() { 9.0 } else { 10.0 + 1.5 * swell(ui, &resp) };
     let en = ui.is_enabled();
     let p = ui.painter();
     p.circle_filled(rect.center(), r, Color32::from_rgb(c[0], c[1], c[2]));
@@ -532,7 +549,7 @@ pub fn tile(ui: &mut Ui, size: egui::Vec2, rad: f32, sel: bool, paint: impl FnOn
     hand(ui, &resp);
     let t = anim(ui, resp.id.with("s"), sel, ANIM);
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
-    let r = pressed(ui, &resp, rect, 3.0).translate(vec2(2.0 * wiggle(ui, &resp), 0.0));
+    let r = pressed(ui, &resp, rect, 3.0);
     let p = ui.painter();
     p.rect_filled(r, rad, w(12 + (hv * 8.0) as u8 + (t * 4.0) as u8));
     p.rect_stroke(r, rad, Stroke::new(1.0, w(23)), StrokeKind::Inside);
@@ -569,10 +586,10 @@ pub fn theme_button(ui: &mut Ui, light_on: &mut bool, label: &str) -> bool {
     let t = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("m"), *light_on, 0.45, egui::emath::easing::cubic_in_out);
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
     let r = pressed(ui, &resp, rect, 3.0);
-    let (c, k) = (r.center() + vec2(1.5 * wiggle(ui, &resp), 0.0), r.width() / 40.0);
+    let (c, k) = (r.center(), r.height() / 40.0);
     let p = ui.painter();
-    p.circle_filled(c, r.width() / 2.0, w(14 + (hv * 14.0) as u8));
-    p.circle_stroke(c, r.width() / 2.0, Stroke::new(1.0, w(23)));
+    p.circle_filled(c, r.height() / 2.0, w(14 + (hv * 14.0) as u8));
+    p.circle_stroke(c, r.height() / 2.0, Stroke::new(1.0, w(23)));
     if let Some(at) = ui.data(|d| d.get_temp::<f64>(resp.id)) {
         let q = ((now - at) as f32 / 0.4).clamp(0.0, 1.0);
         if q < 1.0 {
@@ -621,14 +638,13 @@ pub fn cat_button(ui: &mut Ui, label: &str) -> bool {
     if awake > 0.0 {
         ui.ctx().request_repaint();
     }
-    let sway = wiggle(ui, &resp);
     let r = pressed(ui, &resp, rect, 3.0);
-    let (c, k, p) = (r.center(), r.width() / 40.0, ui.painter());
-    p.circle_filled(c, r.width() / 2.0, w(14 + (hv * 14.0) as u8));
-    p.circle_stroke(c, r.width() / 2.0, Stroke::new(1.0, w(23)));
+    let (c, k, p) = (r.center(), r.height() / 40.0, ui.painter());
+    p.circle_filled(c, r.height() / 2.0, w(14 + (hv * 14.0) as u8));
+    p.circle_stroke(c, r.height() / 2.0, Stroke::new(1.0, w(23)));
     let col = text2().lerp_to_gamma(mix(Color32::WHITE, Color32::BLACK), hv);
     // The head leans, the body stays.
-    let lean = egui::emath::Rot2::from_angle(0.16 * sway + 0.05 * awake * (time * 3.0).sin());
+    let lean = egui::emath::Rot2::from_angle(0.05 * awake * (time * 3.0).sin());
     let neck = vec2(0.0, 4.0);
     let head = |x: f32, y: f32| c + (lean * (vec2(x, y) - neck) + neck) * k;
     let tail: Vec<_> = (0..=10).map(|i| i as f32 / 10.0).map(|t| c + vec2(-4.0 - 8.5 * t, 11.0 - 1.0 * t - (5.0 + 2.5 * awake * (time * 9.0).sin()) * t * t) * k).collect();
@@ -649,7 +665,7 @@ pub fn cat_button(ui: &mut Ui, label: &str) -> bool {
 }
 
 /// Pill with the accent as its outline that pops up once `there`; takes no space before. True when clicked.
-pub fn news_pill(ui: &mut Ui, there: bool, text: &str) -> bool {
+pub fn news_pill(ui: &mut Ui, there: bool, icon: Icon, text: &str) -> bool {
     let t = ui.ctx().animate_bool_with_time_and_easing(ui.scope_id().with("news"), there, 0.45, if calm() { egui::emath::easing::cubic_out } else { egui::emath::easing::back_out });
     if t <= 0.01 {
         return false;
@@ -660,13 +676,12 @@ pub fn news_pill(ui: &mut Ui, there: bool, text: &str) -> bool {
     hand(ui, &resp);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     let hv = anim(ui, resp.id.with("h"), resp.hovered(), FAST);
-    let sway = wiggle(ui, &resp);
-    let r = Rect::from_center_size(rect.center(), pressed(ui, &resp, rect, 2.0).size() * t).translate(vec2(1.5 * sway, 0.0));
+    let r = Rect::from_center_size(rect.center(), pressed(ui, &resp, rect, 2.0).size() * t);
     let p = ui.painter();
     p.rect_filled(r, 16, ACCENT.gamma_multiply(0.18 + 0.30 * hv));
     p.rect_stroke(r, 16, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     if t > 0.7 {
-        icon_at(p, r.left_center() + vec2(10.0, -9.0 + 2.0 * sway.abs()), 0.75, Icon::Download, col);
+        icon_at(p, r.left_center() + vec2(10.0, -9.0), 0.75, icon, col);
         p.galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, col);
     }
     focus_ring(p, &resp, rect, 16.0);
@@ -697,7 +712,6 @@ pub enum Icon {
     Power,
     Shield,
     Globe,
-    Fan,
     Bulb,
     Game,
     Book,
@@ -824,15 +838,6 @@ pub fn icon_at(p: &Painter, min: egui::Pos2, k: f32, i: Icon, c: Color32) {
             line(&[(3.0, 12.0), (21.0, 12.0)]);
             p.add(Shape::ellipse_stroke(at(12.0, 12.0), vec2(4.0, 9.0), s));
         }
-        Icon::Fan => {
-            p.circle_stroke(at(12.0, 12.0), 9.0 * k, s);
-            p.circle_filled(at(12.0, 12.0), 1.75 * k, c);
-            for k in 0..4 {
-                let a = 90.0 * k as f32;
-                let (sn, cs) = a.to_radians().sin_cos();
-                arc(12.0 + 3.5 * cs, 12.0 + 3.5 * sn, 3.5, a - 180.0, a - 20.0);
-            }
-        }
         Icon::Bulb => {
             arc(12.0, 9.5, 6.0, 125.0, 415.0);
             line(&[(8.6, 14.5), (9.5, 17.5), (14.5, 17.5), (15.4, 14.5)]);
@@ -892,26 +897,38 @@ pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v, r.height())), 2, if bad { err() } else { ACCENT });
 }
 
-/// Parts of a whole side by side, 2 px apart; hovering a part names it.
-pub fn stack(ui: &mut Ui, total: u64, parts: &[(u64, Color32, String)]) {
+/// Parts of a whole side by side, 2 px apart. The one under the pointer gets bigger at once and names itself, the others step back.
+/// `hot` = the part to show so because the pointer is on it elsewhere. Returns the one under the pointer here.
+pub fn stack(ui: &mut Ui, total: u64, parts: &[(u64, Color32, String)], hot: Option<usize>) -> Option<usize> {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
     ui.painter().rect_filled(r, 4, w(20));
     let mut x = r.left();
-    let mut hit = None;
-    for (n, c, name) in parts {
+    let (mut hit, mut top) = (None, None);
+    let any = anim(ui, resp.id.with("any"), hot.is_some(), FAST);
+    for (i, (n, c, _)) in parts.iter().enumerate() {
         let wide = r.width() * (*n as f64 / total.max(1) as f64) as f32;
         if wide >= 1.0 {
             let part = Rect::from_min_size(pos2(x, r.top()), vec2((wide - 2.0).max(1.0), r.height()));
-            ui.painter().rect_filled(part, 4.0f32.min(part.width() / 2.0), *c);
+            let big = anim(ui, resp.id.with(i), hot == Some(i), 0.14);
+            if big > 0.0 {
+                top = Some((part.expand2(vec2(4.0, 4.0) * if calm() { 0.0 } else { big }), *c));
+            } else {
+                ui.painter().rect_filled(part, 4.0f32.min(part.width() / 2.0), c.gamma_multiply(1.0 - 0.45 * any));
+            }
             if resp.hover_pos().is_some_and(|p| p.x >= x && p.x < x + wide) {
-                hit = Some(name);
+                hit = Some(i);
             }
             x += wide;
         }
     }
-    if let Some(n) = hit {
-        resp.on_hover_text_at_pointer(n);
+    if let Some((part, c)) = top {
+        ui.painter().rect_filled(part, 5.0f32.min(part.width() / 2.0), c);
     }
+    if let Some(i) = hit {
+        // No waiting: it follows the pointer like the bar does.
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), resp.id.with("tip"), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| ui.label(&parts[i].2));
+    }
+    hit
 }
 
 /// Place holder while something loads: a lighter band runs across all of them together.

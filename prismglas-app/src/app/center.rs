@@ -14,6 +14,7 @@ fn name(l: Lang, w: Widget) -> &'static str {
     match w {
         Widget::Profiles => tr(l, "Profile", "Profiles"),
         Widget::Games => tr(l, "Spiele", "Games"),
+        Widget::Usage => tr(l, "Was Leistung frisst", "What uses the power"),
         Widget::Learn => tr(l, "Mehr aus deinem PC", "More from your PC"),
         Widget::Temp => tr(l, "Temperaturverlauf", "Temperature history"),
         Widget::Cpu => tr(l, "Prozessor", "Processor"),
@@ -118,6 +119,7 @@ impl App {
         match w {
             Widget::Profiles => return self.profile_card(ui),
             Widget::Games => return self.games_card(ui),
+            Widget::Usage => return self.usage_card(ui),
             Widget::Temp if fans_run => return self.temperature_card(ui),
             Widget::Temp => return hint(ui, name(l, w), no_fans),
             Widget::Fans if !fans_run => return hint(ui, name(l, w), no_fans),
@@ -148,7 +150,7 @@ impl App {
             Widget::Programs => card(ui, |ui| {
                 ui.heading(tr(l, "Braucht den meisten Arbeitsspeicher", "Uses the most memory"));
                 for (n, bytes) in &s.top {
-                    ui.horizontal(|ui| {
+                    ui::row(ui, |ui| {
                         ui.label(n);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&size(*bytes))));
                     });
@@ -198,6 +200,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let space = self.space.get(&ctx, move || if demo { demo_space(&drives) } else { space::scan(&drives) });
         let mut clean = false;
+        // The part the pointer is on, in one of the bars or in the list below them: lit up in all of them.
+        let id = ui.scope_id().with("part");
+        let hot: Option<usize> = ui.data(|d| d.get_temp(id)).flatten();
+        let mut now = None;
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(tr(l, "Speicherplatz", "Free space"));
@@ -223,7 +229,7 @@ impl App {
                 match space.and_then(|x| x.drives.iter().find(|d| d.0 == *c)) {
                     Some((_, parts)) => {
                         let v: Vec<_> = parts.iter().enumerate().map(|(i, n)| (*n, part_color(i, dark), format!("{}  {}", part_name(l, i), size(*n)))).collect();
-                        ui::stack(ui, *total, &v);
+                        now = ui::stack(ui, *total, &v, hot).or(now);
                         seen.iter_mut().zip(parts).for_each(|(a, b)| *a += b);
                     }
                     None if space.is_none() => ui::skeleton(ui, vec2(ui.available_width(), 16.0), 4.0),
@@ -242,15 +248,20 @@ impl App {
                     if ui.available_size_before_wrap().x < w {
                         ui.end_row();
                     }
-                    ui::status_dot(ui, part_color(i, dark));
-                    ui.label(part_name(l, i));
-                    ui.label(dim(&size(*n)));
+                    let r = ui.scope(|ui| {
+                        ui::status_dot(ui, part_color(i, dark));
+                        ui.label(egui::RichText::new(part_name(l, i)).color(if hot.is_none_or(|h| h == i || (h == 6 && i == 5)) { ui::text() } else { ui::text2() }));
+                        ui.label(dim(&size(*n)));
+                    });
+                    if ui.rect_contains_pointer(r.response.rect) {
+                        now = Some(i);
+                    }
                     ui.add_space(12.0);
                 }
             });
             egui::CollapsingHeader::new(tr(l, "Größte Programme und Dateien", "Biggest programs and files")).show(ui, |ui| {
                 for (n, b) in &x.programs {
-                    ui.horizontal(|ui| {
+                    ui::row(ui, |ui| {
                         ui.add(egui::Label::new(n).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(dim(&size(*b))));
                     });
@@ -260,7 +271,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 for (p, b) in &x.files {
-                    ui.horizontal(|ui| {
+                    ui::row(ui, |ui| {
                         let name = p.file_name().unwrap_or_default().to_string_lossy();
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui::pill_button(ui, tr(l, "Ordner zeigen", "Show folder"), false, 0.0).clicked() {
@@ -275,6 +286,10 @@ impl App {
                 }
             });
         });
+        if now != hot {
+            ui.data_mut(|d| d.insert_temp(id, now));
+            ui.ctx().request_repaint();
+        }
         if clean {
             self.cleaning = true;
         }

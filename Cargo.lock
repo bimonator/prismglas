@@ -617,13 +617,7 @@ dependencies = [
 name = "glasleiste"
 version = "0.1.0"
 dependencies = [
- "windows",
-]
-
-[[package]]
-name = "glasleiste-settings"
-version = "0.1.0"
-dependencies = [
+ "prismglas-sys",
  "windows",
 ]
 
@@ -1439,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "prismglas-app"
-version = "0.6.0"
+version = "0.7.3"
 dependencies = [
  "eframe",
  "prismglas-fan",

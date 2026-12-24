@@ -1,37 +1,38 @@
 # Roadmap
 
-Leitidee: ein Klick stellt den ganzen PC um. Profile sind der Kleber zwischen Lüftern, Licht, Glas und Energieplan.
+Guiding idea: one click switches the whole PC. Profiles tie fans, lights, glass and power plan together.
 
-## Reihenfolge
+## Order
 
-Fertig seit 0.4: Profile (Spielen, Arbeit, Nacht), Kontrollzentrale mit wählbaren Kacheln, Hell/Dunkel, GPU-Temperatur in der Lüfterkurve.
+Done since 0.4: profiles (gaming, work, night), Home with tiles of your choice, dark and light, graphics card temperature in the fan curve.
 
-| Version | Inhalt | Nutzen | Aufwand |
+| Version | What | Benefit | Effort |
 |---|---|---|---|
-| 0.5 | **Sicherung**: Einstellungen und Profile als eine Datei speichern und laden | mittel | klein |
-| 0.5 | **Ersteinrichtung** in 3 Klicks (Aussehen, Licht, Lüfter) | hoch für Freunde | mittel |
-| 0.5 | **Autostart-Manager** (an/aus, nichts löschen) | hoch | mittel |
-| fertig | **Lichtfarbe automatisch** nach Spiel oder Bildschirm (statt eines Profils pro Spiel) | hoch | mittel |
-| 0.6 | **Verlauf** für CPU, RAM, Grafikkarte; **Meldungen** bei heißer oder kranker SSD | mittel | mittel |
-| 1.0 | **Öffentlich**: Signatur, Repo öffentlich, Tests auf fremden PCs, Knopf „PC-Bericht kopieren“ | Voraussetzung | Signatur kostet Geld |
+| done | **Automatic light color** from the game or the screen (instead of one profile per game) | high | medium |
+| done | **History** over days: which programs use the processor and memory | high | medium |
+| open | **Backup**: save and load settings and profiles as one file | medium | small |
+| open | **First setup** in 3 clicks (look, lights, fans) | high for friends | medium |
+| open | **Startup manager** (on/off, deletes nothing) | high | medium |
+| open | **Alerts** for a hot or failing SSD | medium | medium |
+| 1.0 | **Ready for everyone**: signature, tests on other PCs, a "copy PC report" button | required | the signature costs money |
 
-## Eigene Ideen
+## Own ideas
 
-- „Alles wie vorher“: ein Knopf setzt Glas, Licht und Lüfter auf Windows und BIOS zurück.
-- Profile auch im Tray-Menü.
-- Licht aus, wenn der Bildschirm gesperrt ist.
-- Nachtprofil nach Uhrzeit.
-- Grafiktreiber davor schützen, dass Windows Update ihn zurückdreht.
+- "Everything as before": one button sets glass, lights and fans back to Windows and BIOS.
+- Profiles in the tray menu too.
+- Lights off while the screen is locked.
+- Night profile by time of day.
+- Keep Windows Update from rolling back the graphics driver.
 
-## Später, erst bei echtem Bedarf
+## Later, only if really needed
 
-- FPS, Frametimes und 1%-Lows (über PresentMon, ohne Eingriff ins Spiel). Ein Overlay im Spiel kann Anti-Cheat auslösen.
-- App-Lautstärke und Gerätewechsel. Windows kann das schon ordentlich.
+- FPS, frame times and 1% lows (through PresentMon, without touching the game). An overlay inside the game can trigger anti-cheat.
+- App volume and switching devices. Windows already does this well enough.
 
-## Bewusst nicht
+## Not planned
 
-- **Theme-Marktplatz und Plugins**: fremder Code in einer App mit Dienst mit Systemrechten, dazu laufende Pflege. Presets als Datei importieren reicht.
-- **Equalizer**: braucht einen Audiotreiber.
-- **Desktop-Widgets**: kosten dauerhaft Speicher, die Zentrale in der App reicht.
-- **Windows-„Optimierungen“, RAM- und Registry-Cleaner**: kaum Nutzen, machen Dinge kaputt.
-- **Mica und Ganzfenster-Glas** ausbauen, bevor der Explorer-Fehler gelöst ist.
+- **Theme marketplace and plugins**: foreign code in an app whose service has system rights, plus constant upkeep. Importing presets as a file is enough.
+- **Equalizer**: needs an audio driver.
+- **Desktop widgets**: cost memory all the time, Home in the app is enough.
+- **Windows "optimizations", RAM and registry cleaners**: little use, they break things.
+- Extending **Mica and whole-window glass** before the File Explorer bug is solved.

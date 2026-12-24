@@ -50,7 +50,7 @@ fn lit_at(x: Light, u: f32) -> Color32 {
     let dark = Color32::from_rgb(20, 20, 28);
     match x.kind {
         Kind::Off => dark,
-        Kind::Static => rgb(x.color),
+        Kind::Static | Kind::Picture => rgb(x.color),
         Kind::Breathing => dark.lerp_to_gamma(rgb(x.color), 1.0 - (u * 2.0 - 1.0).abs()),
         Kind::Cycle | Kind::Rainbow => hue(u),
     }
@@ -220,7 +220,8 @@ fn case_picture(ui: &mut Ui, l: Lang, lit: &[(Place, Light)], aio: bool, sel: Op
 }
 
 /// A device as a line drawing in a 96 x 64 box, its light on it where the real one shines.
-fn device_picture(p: &Painter, r: Rect, kind: &str, laptop: bool, light: Option<Light>, line: Color32) {
+/// `keys` = painted ones of a keyboard.
+fn device_picture(p: &Painter, r: Rect, kind: &str, laptop: bool, light: Option<Light>, keys: &[[u8; 3]], line: Color32) {
     let k = (r.width() / 96.0).min(r.height() / 64.0);
     let o = r.center() - vec2(48.0, 32.0) * k;
     let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(o + vec2(x, y) * k, vec2(w, h) * k);
@@ -238,6 +239,12 @@ fn device_picture(p: &Painter, r: Rect, kind: &str, laptop: bool, light: Option<
             frame(rect(30.0, 2.0, 36.0, 60.0), 5.0);
             for y in [15.0, 32.0, 49.0] {
                 fan(p, o + vec2(48.0, y) * k, 8.0 * k, light, line);
+            }
+        }
+        "keyboard" if light.is_some_and(|x| x.kind == Kind::Picture) && !keys.is_empty() => {
+            frame(rect(4.0, 15.0, 88.0, 34.0), 4.0);
+            for (k, c) in prismglas_rgb::keyboard::KEYS.iter().zip(keys) {
+                p.rect_filled(rect(7.0 + 5.0 * k.x, 17.0 + 5.0 * k.y, 5.0 * k.w - 0.8, 4.2), 1, if *c == [0; 3] { line.gamma_multiply(0.25) } else { rgb(*c) });
             }
         }
         "keyboard" => {
@@ -402,7 +409,7 @@ impl App {
                 ui.add_space(4.0);
                 card(ui, |ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
-                    device_picture(ui.painter(), r, &d.kind, self.laptop(), Some(cfg.light), ui::text2());
+                    device_picture(ui.painter(), r, &d.kind, self.laptop(), Some(cfg.light), &cfg.keys, ui::text2());
                 });
             }
         }
@@ -416,6 +423,10 @@ impl App {
                     cfg.zones.iter_mut().for_each(|z| z.own = None); // "everything" means everything
                 }
             }
+        }
+        if cfg.light.kind == Kind::Picture {
+            ui.add_space(4.0);
+            super::keys::card(ui, self.lang, &mut cfg);
         }
         ui.add_space(4.0);
         card(ui, |ui| self.off_row(ui));
@@ -506,7 +517,7 @@ impl App {
                     let sel = d.index == self.sel_dev;
                     let light = self.rgb.device(key).map(|c| c.zones.iter().find_map(|z| z.own).unwrap_or(c.light));
                     let r = ui::tile(ui, vec2(w, 112.0), 12.0, sel, |p, r| {
-                        device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), &d.kind, laptop, light, ui::text2());
+                        device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), &d.kind, laptop, light, self.rgb.device(key).map_or(&[], |c| &c.keys), ui::text2());
                         label(p, r, &d.name, if sel { ui::text() } else { ui::text2() });
                     });
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, &d.name));
@@ -518,7 +529,7 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 112.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_stroke(r, 12, Stroke::new(1.0, ui::w(20)), StrokeKind::Inside);
-                    device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), "keyboard", false, None, ui::w(60));
+                    device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), "keyboard", false, None, &[], ui::w(60));
                     label(p, r, tr(l, "Tastatur: nur per FN-Taste", "Keyboard: FN key only"), ui::text3());
                     resp.on_hover_text(tr(l, "Prismglas findet keine Tastatur, die sich vom PC aus färben lässt.\nLeuchtet deine trotzdem, stellst du sie mit ihrer FN-Taste ein, die Kürzel stehen in ihrer Anleitung.", "Prismglas finds no keyboard that can be colored from the PC.\nIf yours lights up anyway, set it with its FN key, the shortcuts are in its manual."));
                 }
@@ -535,7 +546,8 @@ impl App {
             let light = self.rgb.device(&key).map_or_else(Light::default, |d| self.sel_zone.as_ref().map_or(d.light, |z| d.light_of(z)));
             for (d, key) in self.devices.iter().zip(&self.keys) {
                 let c = self.rgb.device_mut(key);
-                c.light = light;
+                // A picture belongs to the keyboard, the others take its colour.
+                c.light = if light.kind == Kind::Picture && !d.played { Light { kind: Kind::Static, ..light } } else { light };
                 c.zones.iter_mut().for_each(|z| z.own = None);
                 self.rgb_dirty.insert(d.index);
             }
@@ -674,16 +686,18 @@ impl App {
                 ui.label(dim(tr(l, "Diesen Effekt spielt Prismglas ab, auch wenn das Fenster zu ist. Die Effekte der FN-Taste gehen wieder, wenn du Einfarbig oder Aus wählst.", "Prismglas plays this effect, also while its window is closed. The effects of the FN key work again once you pick Solid or Off.")));
             }
             let gap = 8.0;
-            let w = ((ui.available_width() - 4.0 * gap) / 5.0).floor();
+            let n = if played { 6.0 } else { 5.0 };
+            let w = ((ui.available_width() - (n - 1.0) * gap) / n).floor();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for k in Kind::ALL {
+                for k in Kind::ALL.into_iter().filter(|k| played || *k != Kind::Picture) {
                     let (de, en) = match k {
                         Kind::Off => ("Aus", "Off"),
                         Kind::Static => ("Einfarbig", "Solid"),
                         Kind::Breathing => ("Atmen", "Breathing"),
                         Kind::Cycle => ("Farbwechsel", "Color cycle"),
                         Kind::Rainbow => ("Regenbogen", "Rainbow"),
+                        Kind::Picture => ("Eigenes Bild", "Own picture"),
                     };
                     if effect_tile(ui, vec2(w, 88.0), k, s.color, tr(l, de, en), s.kind == k).clicked() {
                         s.kind = k;
@@ -742,7 +756,11 @@ fn light_shape(r: Rect, k: Kind, color: [u8; 3]) -> egui::Shape {
 fn effect_tile(ui: &mut Ui, size: egui::Vec2, k: Kind, color: [u8; 3], label: &str, sel: bool) -> egui::Response {
     ui::tile(ui, size, 12.0, sel, |p, r| {
         let pv = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.max.x - 8.0, r.min.y + 48.0));
-        p.add(light_shape(pv, k, color));
+        if k == Kind::Picture {
+            super::keys::preview(p, pv, color);
+        } else {
+            p.add(light_shape(pv, k, color));
+        }
         p.rect_stroke(pv, 4, Stroke::new(1.0, ui::w(40)), StrokeKind::Inside);
         let col = if sel { ui::text() } else { ui::text2() };
         p.text(pos2(r.center().x, r.bottom() - 20.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), col);
