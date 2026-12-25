@@ -17,6 +17,15 @@ try {
     'glasleiste.exe', 'glasleiste_tap.dll', 'prismglas.exe', 'prismglas-fansvc.exe' | ForEach-Object { Copy-Item "$rel\$_" $pay }
     Copy-Item "$repo\third_party\pawnio-modules\*" "$pay\pawnio-modules"
     if (-not (Test-Path "$pay\pawnio-modules\LpcIO.bin")) { throw 'Run scripts\get-pawnio-modules.ps1 first.' }
+    & "$PSScriptRoot\get-bundled.ps1"
+    Copy-Item "$repo\third_party\openrgb-dl\OpenRGB_1.1_Windows_64.zip" "$pay\openrgb.zip"
+    Copy-Item "$repo\third_party\pawnio\PawnIO_setup.exe" $pay
+    New-Item -ItemType Directory "$pay\licenses" | Out-Null
+    Copy-Item "$repo\assets\THIRD_PARTY.txt" "$pay\licenses"
+    # Windows' own tar: the one of Git takes C: for a computer name.
+    & "$env:SystemRoot\System32\tar.exe" -xf "$repo\third_party\sources\OpenRGB-1.1-source.tar.gz" -C "$pay\licenses" --strip-components 1 openrgb/LICENSE
+    if ($LASTEXITCODE) { throw 'No licence text in the OpenRGB source' }
+    Rename-Item "$pay\licenses\LICENSE" 'GPL-2.0.txt'
     $exe = "$Battery\out-glasleiste3\WirelessBattery.exe"
     $newest = Get-ChildItem "$Battery\src", "$Battery\res" -Recurse -File | Sort-Object LastWriteTime | Select-Object -Last 1
     if ((Get-Item $exe).LastWriteTime -lt $newest.LastWriteTime) { throw "$exe is older than $($newest.Name): run make in $Battery first." }
@@ -33,5 +42,6 @@ try {
     try { Invoke-Cargo build --release --target-dir "$repo\target-setup" } finally { Pop-Location }
     New-Item -ItemType Directory -Force "$repo\dist" | Out-Null
     Copy-Item "$repo\target-setup\release\prismglas-setup.exe" "$repo\dist\Prismglas-Setup.exe" -Force
+    Copy-Item "$repo\third_party\sources\*.tar.gz" "$repo\dist" -Force
     Get-Item "$repo\dist\Prismglas-Setup.exe" | Select-Object FullName, Length
 } finally { Pop-Location }

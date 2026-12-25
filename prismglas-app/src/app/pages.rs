@@ -143,7 +143,7 @@ impl App {
                         leave = ui::pill_button(ui, tr(l, "So lassen", "Leave it"), false, 0.0).clicked();
                     });
                 });
-                ui.label(dim(tr(l, "Licht und Glas kommen sonst erst, wenn du Prismglas öffnest", "Lights and glass only come back once you open Prismglas")));
+                ui.label(dim(if prismglas_sys::windows_11() { tr(l, "Licht und Glas kommen sonst erst, wenn du Prismglas öffnest", "Lights and glass only come back once you open Prismglas") } else { tr(l, "Das Licht kommt sonst erst, wenn du Prismglas öffnest", "The lights only come back once you open Prismglas") }));
             });
             ui.add_space(4.0);
             if on {
@@ -529,7 +529,7 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui::icon(ui, ui::Icon::Power, ui::text2());
-                ui.label(tr(l, "Mit Windows starten", "Start with Windows")).on_hover_text(tr(l, "Licht, Glas und Akkuanzeige sind dann von selbst da", "Lights, glass and the battery display are then there by themselves"));
+                ui.label(tr(l, "Mit Windows starten", "Start with Windows")).on_hover_text(if prismglas_sys::windows_11() { tr(l, "Licht, Glas und Akkuanzeige sind dann von selbst da", "Lights, glass and the battery display are then there by themselves") } else { tr(l, "Licht und Akkuanzeige sind dann von selbst da", "Lights and the battery display are then there by themselves") });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui::toggle(ui, &mut start));
             });
             if self.no_lights {

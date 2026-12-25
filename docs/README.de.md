@@ -1,8 +1,8 @@
 # Prismglas
 
-**Eine kleine App für Windows 11 statt vieler Hersteller-Programme.** Glas-Look, RGB-Licht, Lüfter, Treiber und der Zustand deines PCs in einem Fenster.
+**Eine kleine App für Windows 10 und 11 statt vieler Hersteller-Programme.** Glas-Look, RGB-Licht, Lüfter, Treiber und der Zustand deines PCs in einem Fenster.
 
-**[Für Windows 11 herunterladen](https://github.com/bimonator/prismglas/releases/latest)** · [English](../README.md)
+**[Für Windows 10 und 11 herunterladen](https://github.com/bimonator/prismglas/releases/latest)** · [English](../README.md)
 
 ![Prismglas, Reiter Glas](img/glass.png)
 
@@ -14,7 +14,7 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 
 ## Was drin ist
 
-- **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
+- **Glas** (Windows 11) für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
 - **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses. Auf dieser Tastatur malst du eigene Bilder, Taste für Taste, und stellst die Leiste an den Seiten ein (ihre Farben sind fest)
 - **Farbe von selbst**: das Licht folgt dem laufenden Spiel oder dem Bildschirm
 - **Lüfter**: leise, normal, volle Leistung oder eigene Kurve, fließend oder in Stufen, nach Prozessor oder der wärmeren Grafikkarte
@@ -29,7 +29,7 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 
 ## Installieren
 
-1. `Prismglas-Setup.exe` aus dem [neuesten Release](https://github.com/bimonator/prismglas/releases/latest) laden und starten.
+1. `Prismglas-Setup.exe` aus dem [neuesten Release](https://github.com/bimonator/prismglas/releases/latest) laden und starten. Alles ist dabei, auch OpenRGB fürs Licht und der Treiber PawnIO für die Lüfter. Windows fragt einmal nach Administratorrechten.
 2. Meldet Windows „Der Computer wurde durch Windows geschützt" (die Datei ist nicht signiert): **Weitere Informationen**, dann **Trotzdem ausführen**.
 3. **Prismglas** im Startmenü öffnen. Updates zeigt die App selbst an.
 
@@ -38,7 +38,9 @@ Entfernen unter Einstellungen, Apps. Zurück zum normalen Windows mit **Original
 <details>
 <summary><b>Grenzen</b></summary>
 
-- Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E) und den kostenlosen Treiber [PawnIO](https://pawnio.eu).
+- Unter Windows 10 gibt es kein Glas, alles andere läuft gleich.
+- Lüftersteuerung braucht ein Mainboard mit ITE-Chip (getestet: IT8689E). Die Prozessor-Temperatur wird nur bei Intel gelesen.
+- Der Treiber [PawnIO](https://pawnio.eu) bleibt beim Entfernen von Prismglas da, weil andere Programme ihn nutzen können. Er hat einen eigenen Eintrag unter Einstellungen, Apps.
 - Die Farbe von selbst bleibt im Hintergrund aktiv, solange sie an ist: etwa 5 MB, dazu etwa 30 MB für die Licht-Komponente, während eine Farbe vom Bildschirm gezeigt wird.
 - Nicht jede Maus, Tastatur oder Headset lässt andere Programme ans Licht.
 - Was ins Netz geht: die Suche nach Updates und Treibern, Downloads, die du startest, und ein Ping an 1.1.1.1 für die Antwortzeit in der Zentrale. Kein Konto, keine Statistik. Welche Programme Leistung brauchten, steht nur auf deinem PC, höchstens 30 Tage, und lässt sich abschalten.
@@ -64,6 +66,6 @@ Rust mit Toolchain `x86_64-pc-windows-gnu` (MinGW). Einmal `scripts\get-pawnio-m
 
 ## Danke an
 
-[OpenRGB](https://openrgb.org) (GPL-2.0, eigenes Programm, wird auf Wunsch geladen) · Akkuanzeige: Fork von [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0, Quellcode und Lizenz liegen im Setup) mit [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0) · [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1) · Glas-Idee von TranslucentTB, kein Code übernommen · [egui](https://github.com/emilk/egui) · Gestaltungsregeln nach [unslop](https://heydamir.design/unslop) von Damir Sokolovsky (CC BY 4.0).
+[OpenRGB](https://openrgb.org) (GPL-2.0, eigenes Programm, Quellcode liegt bei jedem Release) · [PawnIO](https://pawnio.eu) von namazso (GPL-2.0, signierter Treiber) · Akkuanzeige: Fork von [Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0, Quellcode und Lizenz liegen im Setup) mit [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0) · [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1) · Glas-Idee von TranslucentTB, kein Code übernommen · [egui](https://github.com/emilk/egui) · Gestaltungsregeln nach [unslop](https://heydamir.design/unslop) von Damir Sokolovsky (CC BY 4.0).
 
 Für den eigenen PC gebaut und so geteilt, wie es ist, ohne Gewähr.

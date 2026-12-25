@@ -10,6 +10,7 @@ Done since 0.4: profiles (gaming, work, night), Home with tiles of your choice, 
 |---|---|---|---|
 | done | **Automatic light color** from the game or the screen (instead of one profile per game) | high | medium |
 | done | **History** over days: which programs use the processor and memory | high | medium |
+| done | **Setup with everything inside**, Windows 10 without glass | high | medium |
 | open | **Backup**: save and load settings and profiles as one file | medium | small |
 | open | **First setup** in 3 clicks (look, lights, fans) | high for friends | medium |
 | open | **Startup manager** (on/off, deletes nothing) | high | medium |

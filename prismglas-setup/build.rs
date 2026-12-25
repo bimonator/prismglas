@@ -15,7 +15,10 @@ fn walk(root: &Path, dir: &Path, out: &mut String) {
 }
 
 fn main() {
-    embed_icon(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+    // Not number 1: the toolchain brings a manifest of its own under that. The setup asks for this one (`modern_controls`).
+    let controls = concat!(env!("CARGO_MANIFEST_DIR"), "/controls.manifest").replace('\\', "/");
+    println!("cargo:rerun-if-changed={controls}");
+    embed_icon(concat!(env!("CARGO_MANIFEST_DIR"), "/.."), &format!("2 24 \"{controls}\"\n"));
     println!("cargo:rerun-if-env-changed=PRISMGLAS_PAYLOAD");
     let root = std::env::var("PRISMGLAS_PAYLOAD").expect("build with scripts/build-setup.ps1");
     println!("cargo:rerun-if-changed={root}");

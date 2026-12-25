@@ -148,7 +148,7 @@ pub fn enable_backdrop(cc: &eframe::CreationContext<'_>) -> bool {
     WINDOW.store(hwnd.0 as isize, Relaxed);
     set(20, 1); // DWMWA_USE_IMMERSIVE_DARK_MODE, `theme` changes it
     set(33, 2); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
-    let ok = set(38, 3) || set(38, 2); // DWMWA_SYSTEMBACKDROP_TYPE: 3 = acrylic (transient), 2 = Mica
+    let ok = prismglas_sys::windows_11() && (set(38, 3) || set(38, 2)); // DWMWA_SYSTEMBACKDROP_TYPE: 3 = acrylic (transient), 2 = Mica
     if ok {
         let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         // SAFETY: same live window; m is a plain struct that outlives the call.
@@ -892,9 +892,18 @@ pub fn icon_at(p: &Painter, min: egui::Pos2, k: f32, i: Icon, c: Color32) {
 /// Thin horizontal bar, `v` 0..=1; `bad` = needs attention.
 pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-    // Every step is a picture of the whole window: glide only for what one can see, and only while somebody looks.
-    let secs = if ui.input(|i| i.focused) { 0.3 } else { 0.0 };
-    let v = ui.ctx().animate_value_with_time(resp.id, (v.clamp(0.0, 1.0) * 100.0).round() / 100.0, secs);
+    // Every step is a picture of the whole window: glide only for what one can see, only while somebody looks, and not for the
+    // small ups and downs of a live number (with those the window was drawn anew all the time).
+    let to = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    let looks = ui.input(|i| i.focused) && ui.is_rect_visible(r);
+    let secs = ui.data_mut(|d| {
+        let last = d.get_temp_mut_or(resp.id.with("to"), (to, 0.0f32));
+        if last.0 != to {
+            *last = (to, if (last.0 - to).abs() >= 0.1 { 0.3 } else { 0.0 });
+        }
+        if looks { last.1 } else { 0.0 }
+    });
+    let v = ui.ctx().animate_value_with_time(resp.id, to, secs);
     ui.painter().rect_filled(r, 2, w(28));
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v, r.height())), 2, if bad { err() } else { ACCENT });
 }

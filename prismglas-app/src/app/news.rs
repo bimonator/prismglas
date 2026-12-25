@@ -34,19 +34,6 @@ fn report_url(text: &str, windows: &str) -> String {
     start + &body + &end
 }
 
-/// "26300"; empty if Windows does not tell.
-fn build() -> String {
-    use windows::core::w;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let mut b = [0u16; 32];
-    let mut len = std::mem::size_of_val(&b) as u32;
-    // SAFETY: buffer and its size in bytes belong together; on failure it stays zero.
-    unsafe {
-        let _ = RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), w!("CurrentBuildNumber"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut len));
-    }
-    String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])
-}
-
 impl App {
     /// Everything that opens above the page.
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
@@ -90,7 +77,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.report.trim().is_empty(), |ui| {
                     if ui::pill_button(ui, tr(l, "Weiter auf GitHub", "Continue on GitHub"), true, 0.0).clicked() {
-                        pages::open_url(&report_url(&self.report, &build()));
+                        pages::open_url(&report_url(&self.report, &prismglas_sys::windows_build()));
                     }
                 });
                 ui.label(dim(tr(l, "Öffentlich sichtbar. Bilder (JPG, PNG) ziehst du dort ins Textfeld.", "Visible to everyone. Drag pictures (JPG, PNG) into the text there.")));

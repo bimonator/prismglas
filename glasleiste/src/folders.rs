@@ -23,7 +23,7 @@ const ORIGINAL: i32 = 4; // DWMSBT_TABBEDWINDOW, what Explorer sets itself
 static CONFIG: OnceLock<PathBuf> = OnceLock::new();
 
 fn enabled() -> bool {
-    CONFIG.get().is_some_and(|c| crate::enabled(c, "explorer"))
+    prismglas_sys::windows_11() && CONFIG.get().is_some_and(|c| crate::enabled(c, "explorer"))
 }
 
 pub fn spawn(config: &Path) {
@@ -100,6 +100,9 @@ unsafe extern "system" fn on_focus(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _:
 /// active keeps it: the frame of folder windows, and for Settings the inner window that XAML watches.
 /// Only the drawing follows these messages; the real focus and the keyboard stay where they are.
 fn keep_glass() {
+    if !prismglas_sys::windows_11() {
+        return;
+    }
     // SAFETY: plain query.
     let front = unsafe { GetForegroundWindow() };
     if enabled() {

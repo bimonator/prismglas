@@ -1,9 +1,11 @@
 //! What fills the drives, and what can go without anybody missing it: the recycle bin and old temporary files.
 
+use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
 use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, SHQueryRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHQUERYRBINFO};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,10 +42,12 @@ const OLD: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Own files from this size on are worth a look.
 const LARGE: u64 = 1 << 30;
 
-/// Every file below `dir`, links are not followed. (path, size, newest of its dates)
-fn walk(dir: &Path, f: &mut dyn FnMut(&Path, u64, SystemTime)) {
+/// Every file below `dir`, links are not followed. `kind` is asked once per folder, `f` gets its answer with every file in there:
+/// (kind, file, size, newest of its dates). Hundreds of thousands of files: nothing that costs much per file.
+fn walk<K: Copy>(dir: &Path, kind: &mut dyn FnMut(&Path) -> K, f: &mut dyn FnMut(K, &DirEntry, u64, SystemTime)) {
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
+        let k = kind(&d);
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let Ok(m) = e.metadata() else { continue }; // comes with the listing, costs nothing extra
             if m.file_type().is_symlink() {
@@ -54,7 +58,7 @@ fn walk(dir: &Path, f: &mut dyn FnMut(&Path, u64, SystemTime)) {
             } else {
                 // Unpacked files keep the old date of the archive, so the day they came here counts too.
                 let newest = [m.modified(), m.created(), m.accessed()].into_iter().flatten().max().unwrap_or_else(SystemTime::now);
-                f(&e.path(), m.len(), newest);
+                f(k, &e, m.len(), newest);
             }
         }
     }
@@ -62,7 +66,7 @@ fn walk(dir: &Path, f: &mut dyn FnMut(&Path, u64, SystemTime)) {
 
 fn size(dir: &Path) -> u64 {
     let mut n = 0;
-    walk(dir, &mut |_, s, _| n += s);
+    walk(dir, &mut |_| (), &mut |(), _, s, _| n += s);
     n
 }
 
@@ -93,8 +97,69 @@ pub fn scan(drives: &[(char, u64, u64)]) -> Space {
     out
 }
 
+/// How long a scan stays good enough: it reads whole drives, so not every time the window opens.
+const FRESH: u64 = 24 * 3600;
+
+/// The scan of the last day if there is one, otherwise a new one that is kept in `file`.
+pub fn cached(file: &Path, drives: &[(char, u64, u64)]) -> Space {
+    if let Some(mut s) = std::fs::read_to_string(file).ok().and_then(|t| parse(&t, now())).filter(|s| s.drives.iter().map(|d| d.0).eq(drives.iter().map(|d| d.0))) {
+        // The recycle bin is quick to ask, and it can be emptied from here: that number has to be right.
+        for (c, p) in &mut s.drives {
+            p[6] = bin(*c);
+        }
+        s.bin = s.drives.iter().map(|d| d.1[6]).sum();
+        return s;
+    }
+    rescan(file, drives)
+}
+
+pub fn rescan(file: &Path, drives: &[(char, u64, u64)]) -> Space {
+    let s = scan(drives);
+    let _ = std::fs::write(file, text(&s, now())); // without it the next start looks again
+    s
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `at=`, `temp=`, then `drive=C|<8 sizes>`, `program=<bytes>|<name>`, `file=<bytes>|<path>`.
+fn text(s: &Space, at: u64) -> String {
+    let mut o = format!("at={at}\ntemp={}\n", s.temp);
+    for (c, p) in &s.drives {
+        o += &format!("drive={c}|{}\n", p.map(|n| n.to_string()).join("|"));
+    }
+    s.programs.iter().for_each(|(n, b)| o += &format!("program={b}|{}\n", n.replace(['\r', '\n'], " ")));
+    s.files.iter().for_each(|(p, b)| o += &format!("file={b}|{}\n", p.display()));
+    o
+}
+
+/// None if it is too old, from the future or damaged.
+fn parse(t: &str, now: u64) -> Option<Space> {
+    let (mut s, mut at) = (Space::default(), None);
+    for line in t.lines() {
+        let (k, v) = line.split_once('=')?;
+        let pair = || v.split_once('|').and_then(|(b, n)| Some((b.parse::<u64>().ok()?, n)));
+        match k {
+            "at" => at = v.parse::<u64>().ok(),
+            "temp" => s.temp = v.parse().ok()?,
+            "drive" => {
+                let (c, sizes) = v.split_once('|')?;
+                let sizes: Vec<u64> = sizes.split('|').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+                s.drives.push((c.parse().ok()?, sizes.try_into().ok()?));
+            }
+            "program" => s.programs.push(pair().map(|(b, n)| (n.into(), b))?),
+            "file" => s.files.push(pair().map(|(b, n)| (n.into(), b))?),
+            _ => return None,
+        }
+    }
+    at.is_some_and(|a| a <= now && now - a < FRESH).then_some(s)
+}
+
 /// `games` = folders the shops named, in lower case.
 fn scan_drive((c, free, total): (char, u64, u64), games: &[PathBuf]) -> Space {
+    // SAFETY: only this thread, which ends with the scan. A running game goes first.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
     let mut out = Space::default();
     let mut p = [0u64; 8];
     let root = PathBuf::from(format!("{c}:\\"));
@@ -117,25 +182,27 @@ fn scan_drive((c, free, total): (char, u64, u64), games: &[PathBuf]) -> Space {
     }
     let shop = |path: &Path| !inside.is_empty() && { let l = lower(path); inside.iter().any(|g| l.starts_with(g)) };
     for d in ["Program Files", "Program Files (x86)", "ProgramData"] {
-        walk(&root.join(d), &mut |path, n, _| p[if is_game(path) || shop(path) { 2 } else { 1 }] += n);
+        walk(&root.join(d), &mut |dir| if is_game(dir) || shop(dir) { 2 } else { 1 }, &mut |part: usize, _, n, _| p[part] += n);
     }
     if let Some(user) = env("USERPROFILE").filter(on) {
         let (now, temp) = (SystemTime::now(), temp_dir().unwrap_or_default());
-        walk(&user, &mut |path, n, date| {
+        let kind = &mut |path: &Path| {
             let below = path.strip_prefix(&user).ok().and_then(|x| x.components().next()).map(|x| x.as_os_str().to_ascii_lowercase()).unwrap_or_default();
-            let part = match below.to_str() {
+            match below.to_str() {
                 _ if shop(path) => 2,
-                Some("appdata") if path.starts_with(&temp) => {
-                    out.temp += if old(now, date) { n } else { 0 };
-                    5
-                }
+                Some("appdata") if path.starts_with(&temp) => 5,
                 Some("appdata") => 1,
                 Some("pictures" | "videos") => 3,
                 _ => 4,
-            };
+            }
+        };
+        walk(&user, kind, &mut |part: usize, file, n, date| {
             p[part] += n;
+            if part == 5 && old(now, date) {
+                out.temp += n;
+            }
             if n >= LARGE && matches!(part, 3 | 4) {
-                out.files.push((path.to_path_buf(), n));
+                out.files.push((file.path(), n));
             }
         });
     }
@@ -195,9 +262,9 @@ pub fn clean() {
 
 fn clean_dir(dir: &Path, now: SystemTime) {
     let mut gone = Vec::new();
-    walk(dir, &mut |p, _, date| {
+    walk(dir, &mut |_| (), &mut |(), e, _, date| {
         if old(now, date) {
-            gone.push(p.to_path_buf());
+            gone.push(e.path());
         }
     });
     for p in gone {
@@ -275,6 +342,17 @@ mod tests {
         clean_dir(&d, SystemTime::now() + 2 * OLD);
         assert!(d.is_dir() && std::fs::read_dir(&d).unwrap().next().is_none(), "empty folders go too, the root stays");
         std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn kept_for_a_day() {
+        let s = Space { drives: vec![('C', [1, 2, 3, 4, 5, 6, 7, 8]), ('D', [0; 8])], temp: 9, bin: 0, programs: vec![("A | B".into(), 5)], files: vec![(r"C:\x=y.iso".into(), 7)] };
+        let t = text(&s, 1000);
+        assert_eq!(parse(&t, 1000 + FRESH - 1).as_ref(), Some(&s));
+        assert!(parse(&t, 1000 + FRESH).is_none() && parse(&t, 999).is_none(), "too old, from the future");
+        for bad in ["", "at=x", "at=1000\ndrive=C|1|2", "at=1000\nfile=x|y", "garbage"] {
+            assert!(parse(bad, 1000).is_none(), "{bad}");
+        }
     }
 
     #[test]

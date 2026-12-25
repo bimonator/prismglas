@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 const EXE: &str = "prismglas-fansvc.exe";
 const PIPE_BUSY: i32 = 231;
+pub const DRIVERS: &str = "/drivers";
 
 pub fn driver_installed() -> bool {
     prismglas_fan::program_files().is_some_and(|p| p.join("PawnIO").join("PawnIOLib.dll").is_file())
@@ -95,10 +96,11 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Runs `prismglas-fansvc.exe <verb>` next to this exe with administrator rights. Returns at once.
+/// `/drivers` is for the setup, which has the driver inside.
 pub fn run_elevated(verb: &'static str, st: &JobState, repaint: impl Fn() + Send + 'static) {
     let st = st.clone();
     let set = move |j: Job| *st.lock().unwrap_or_else(|e| e.into_inner()) = j;
-    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(EXE))).filter(|p| p.is_file());
+    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(if verb == DRIVERS { "Prismglas-Setup.exe" } else { EXE }))).filter(|p| p.is_file());
     let Some(exe) = exe else {
         set(Job::NoExe);
         repaint();

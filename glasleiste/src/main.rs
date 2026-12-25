@@ -121,6 +121,7 @@ fn restore(opts: &Opts) -> Result<(), String> {
 }
 
 fn run(opts: &Opts) -> Result<(), String> {
+    let glass = prismglas_sys::windows_11();
     let dll = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("glasleiste_tap.dll");
     if !dll.is_file() {
         return Err(format!("{} not found", dll.display()));
@@ -130,8 +131,10 @@ fn run(opts: &Opts) -> Result<(), String> {
         std::fs::create_dir_all(cfg.parent().ok_or("bad config path")?).map_err(|e| e.to_string())?;
         std::fs::write(&cfg, DEFAULT_CONFIG).map_err(|e| format!("{}: {e}", cfg.display()))?;
     }
-    grant_app_packages(dll.parent(), false);
-    grant_app_packages(cfg.parent(), opts.trace || opts.process.is_some());
+    if glass {
+        grant_app_packages(dll.parent(), false);
+        grant_app_packages(cfg.parent(), opts.trace || opts.process.is_some());
+    }
     let me = std::process::id();
     // pid;trace;starter handle (0 = none, the child fills it in for hosts);config path. Path only with --config,
     // otherwise the target reads %APPDATA% itself.
@@ -154,6 +157,12 @@ fn run(opts: &Opts) -> Result<(), String> {
     folders::spawn(&cfg);
     apply_rgb();
     std::thread::spawn(usage);
+    if !glass {
+        // Windows 10 has nothing the DLL could paint: only tray, lights and the history run here.
+        loop {
+            std::thread::park();
+        }
+    }
     // Hosts always get the explicit config path (an AppContainer cannot rely on %APPDATA%); logs then go next to it.
     let (dll2, data2, cfg2) = (dll.clone(), format!("{me};{trace};0;{}", cfg.display()), cfg.clone());
     // Own thread: Settings is often suspended in the background and must not hold up the Start menu.

@@ -1,0 +1,19 @@
+Prismglas brings these programs along, unchanged. Each one stays a program of its own under its own licence.
+
+OpenRGB 1.1 (folder openrgb)
+  Lighting. GNU General Public License 2.0, see GPL-2.0.txt. https://openrgb.org
+  Source code: OpenRGB-1.1-source.tar.gz
+
+PawnIO 2.2.0 by namazso (installed to Program Files\PawnIO)
+  Signed driver for the fan control. GNU General Public License 2.0 or later with an exception, see GPL-2.0.txt. https://pawnio.eu
+  Source code: PawnIO-2.2.0-source.tar.gz
+
+PawnIO modules 0.2.12 by namazso (folder pawnio-modules)
+  GNU Lesser General Public License 2.1, see pawnio-modules\COPYING.
+  Source code: PawnIO.Modules-0.2.12-source.tar.gz
+
+WirelessBattery (battery display, own folder with its licence and source code)
+  GNU General Public License 3.0
+
+The source code files lie next to the setup of the same version: https://github.com/bimonator/prismglas/releases
+PawnIO stays installed when Prismglas is removed, because other programs may use it. Remove it in Settings > Apps.

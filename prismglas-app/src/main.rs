@@ -82,6 +82,12 @@ fn env_dir(var: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default())
 }
 
+/// The lighting engine the setup puts next to this program.
+fn bundled_openrgb() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.with_file_name("openrgb");
+    dir.join("OpenRGB.exe").is_file().then_some(dir)
+}
+
 fn paths(a: &Args) -> Paths {
     let roaming = env_dir("APPDATA");
     let local = env_dir("LOCALAPPDATA").join("prismglas");
@@ -92,7 +98,7 @@ fn paths(a: &Args) -> Paths {
         battery: roaming.join("glasleiste").join("battery.txt"),
         fans: a.fans.clone().unwrap_or_else(|| roaming.join("prismglas").join("fans.json")),
         rgb,
-        openrgb: a.openrgb.clone().unwrap_or_else(|| local.join("openrgb")),
+        openrgb: a.openrgb.clone().or_else(bundled_openrgb).unwrap_or_else(|| local.join("openrgb")),
         logs: local,
     }
 }
@@ -172,6 +178,7 @@ fn main() {
             .with_icon(eframe::egui::IconData { rgba: app::ICON.to_vec(), width: 64, height: 64 }),
         ..Default::default()
     };
-    let (tab, lang, demo) = (a.tab.unwrap_or(Tab::Overview), a.lang, a.demo);
+    let tab = a.tab.filter(|t| *t != Tab::Glass || prismglas_sys::windows_11()).unwrap_or(Tab::Overview);
+    let (lang, demo) = (a.lang, a.demo);
     let _ = eframe::run_native(TITLE, native, Box::new(move |cc| Ok(Box::new(App::new(cc, p, tab, lang, demo)))));
 }

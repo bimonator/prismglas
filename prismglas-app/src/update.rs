@@ -4,7 +4,7 @@
 use crate::lightsetup::{run, sha256_hex, system_tool, CREATE_NO_WINDOW};
 use prismglas_fan::{proto::older, state::json_get};
 use std::ffi::OsStr;
-use std::os::windows::process::CommandExt;
+use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -66,7 +66,7 @@ pub fn check(st: &UpdateState, repaint: impl Fn() + Send + 'static) {
 
 /// Downloads and starts the setup. That one closes this program and opens the new version.
 pub fn install(st: &UpdateState, r: Release, dir: PathBuf, repaint: impl Fn() + Send + 'static) {
-    work(st, Update::Installing, move || if fetch(&r, &dir).is_some_and(|f| Command::new(f).args(["/quiet", "/open"]).spawn().is_ok()) { Update::Installing } else { Update::Failed }, repaint);
+    work(st, Update::Installing, move || if fetch(&r, &dir).is_some_and(|(f, _held)| Command::new(f).args(["/quiet", "/open"]).spawn().is_ok()) { Update::Installing } else { Update::Failed }, repaint);
 }
 
 fn latest() -> Option<Release> {
@@ -87,7 +87,8 @@ fn parse(json: &str) -> Option<Release> {
     (sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Release { tag, sha256 })
 }
 
-fn fetch(r: &Release, dir: &Path) -> Option<PathBuf> {
+/// The checked file, and a handle that keeps others from changing it until it runs.
+fn fetch(r: &Release, dir: &Path) -> Option<(PathBuf, std::fs::File)> {
     std::fs::create_dir_all(dir).ok()?;
     let file = dir.join(FILE);
     let _ = std::fs::remove_file(&file);
@@ -96,11 +97,13 @@ fn fetch(r: &Release, dir: &Path) -> Option<PathBuf> {
     if !run("curl.exe", &[o("-L"), o("--fail"), o("--silent"), o("--proto"), o("=https"), o("--proto-redir"), o("=https"), o("--max-time"), o("900"), o("-o"), file.as_os_str(), o(&url)]) {
         return None;
     }
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).ok()?; // 1 = others may only read
     if sha256_hex(&file).ok()? != r.sha256 {
+        drop(held);
         let _ = std::fs::remove_file(&file);
         return None;
     }
-    Some(file)
+    Some((file, held))
 }
 
 #[cfg(test)]

@@ -228,6 +228,32 @@ One exe with all files embedded. It starts itself again elevated for the program
 with no window: `conhost --headless` ends at once when started from a window program without standard handles. Update tested live; a first install on a
 clean PC and `/uninstall` are not tested.
 
+**Since 0.9** a normal start shows a wizard (`wizard.rs`: Welcome, folder, progress, done; an update skips the folder). `/files <dir>` also unpacks OpenRGB to `<dir>\openrgb`,
+runs the unchanged PawnIO installer (`-install -silent`, skipped if 2.2.0 or newer is there) and `prismglas-fansvc.exe install` (`bundle.rs`). The service leaves the fans to the
+BIOS until a mode is chosen. Its exit code is a set of bits (`DLL_IN_USE`, `REBOOT`, `*_FAILED`): a failed driver does not stop the rest, the app offers it again (`/drivers`).
+- `HKLM\Software\Prismglas`: `InstallDir` (the elevated removal empties that folder, so it is never taken from HKCU) and `Version` (missing = first time with drivers; later updates renew
+  the fan part only if its service is still there, so a user who removed it is left alone).
+- The folder always ends in `Prismglas App`. Outside of Program Files it is created with rights like there; a folder with other things in it is refused.
+- While Windows asks for administrator rights the setup keeps its own file open without write/delete sharing, so it cannot be swapped.
+- Look at the wizard without installing: debug build with `PRISMGLAS_PREVIEW=1` (`de` = German).
+- Licences: `assets/THIRD_PARTY.txt`; `release.ps1` uploads the source archives of `get-bundled.ps1` next to the setup.
+
+- The setup only runs elevated from its own locked file. Left open: `bcryptprimitives.dll` and `userenv.dll` are linked by Rust's standard library and are looked for
+  next to the exe first (GNU ld has no `/DEPENDENTLOADFLAG`). Not tested yet: first install and removal on a clean PC, anything on a real Windows 10.
+
+## Load of the open window (measured 2026-12-25, Home tab, processor time)
+| | before | 0.9 |
+|---|---|---|
+| first 10 s | 14.5 s | 3.3 s |
+| afterwards | about 120 ms per second | 34 ms per second |
+
+Causes: every start read all drives (15 s of one core), now `space.txt` keeps the result for a day (`space::cached`); and the load bars glided on every
+small change, each step drawing the whole window at full frame rate (`ui::bar`). To find such things: `ctx.repaint_causes()`.
+
+## Windows 10 (`prismglas_sys::windows_11`)
+No glass: the taskbar there is not XAML and has no `Taskbar.TaskbarFrame`, folder windows have no system backdrop. The starter injects nothing and only keeps tray, lights and the
+power history, the app hides the Glass tab and paints a solid window. Look at it on Windows 11: debug build with `PRISMGLAS_WINDOWS_10=1`.
+
 ## Lighting per connector (`prismglas-rgb`, OpenRGB SDK protocol 6)
 Since protocol 6 every zone has its own mode list (`UPDATEZONEMODE` 1103), on RGB Fusion 2 boards as a hardware effect. Controllers are addressed by
 unique id, not index. A device-wide mode does not clear zone modes: zones without an own look are reset with mode index -1 first.

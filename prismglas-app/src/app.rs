@@ -607,6 +607,7 @@ impl App {
             (Tab::Settings, tr(l, "Einstellungen", "Settings")),
         ];
         tabs.retain(|t| t.0 != Tab::Lighting || !self.no_lights || self.tab == Tab::Lighting);
+        tabs.retain(|t| t.0 != Tab::Glass || prismglas_sys::windows_11());
         let row = bar.shrink(8.0);
         let state = update::get(&self.update);
         let news = if state == Update::Installing { tr(l, "Lädt", "Loading") } else { "Update" };
@@ -712,16 +713,7 @@ impl App {
         };
         let footer = matches!(snap.status, B::Running | B::Unsupported | B::Starting) && fansvc::service_installed() && fansvc::job(&self.fan_job) != fansvc::Job::Running;
         match snap.status {
-            B::NoDriver => {
-                let mut get = false;
-                card(ui, |ui| {
-                    ui.label(tr(l, "Für die Lüftersteuerung fehlt der Treiber PawnIO", "Fan control needs the PawnIO driver"));
-                    get = ui::pill_button(ui, tr(l, "Treiber holen", "Get the driver"), true, 0.0).clicked();
-                });
-                if get {
-                    let _ = std::process::Command::new("explorer").arg("https://pawnio.eu").spawn();
-                }
-            }
+            B::NoDriver => self.setup_card(ui, fansvc::DRIVERS, tr(l, "Für die Lüftersteuerung fehlt der Treiber PawnIO. Windows fragt einmal nach Administratorrechten", "Fan control needs the PawnIO driver. Windows asks once for administrator rights"), tr(l, "Treiber installieren", "Install the driver")),
             B::NotInstalled => self.setup_card(ui, "install", tr(l, "Windows fragt einmal nach Administratorrechten", "Windows asks once for administrator rights"), tr(l, "Lüftersteuerung einrichten", "Set up fan control")),
             B::Starting => card(ui, |ui| match &snap.error {
                 Some((de, en)) => _ = ui.colored_label(ui::err(), if l == Lang::De { de } else { en }),

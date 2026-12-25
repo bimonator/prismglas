@@ -1,9 +1,14 @@
 //! Prismglas-Setup.exe: one file that installs, updates and (`/uninstall`) removes everything for the current user.
 //! The programs go to Program Files (one admin prompt): parts of them run elevated later, so no other program may be able to swap them.
-//! Everything per user happens without admin rights; `/files` and `/remove-files` are the elevated halves. The fan service is set up later from the app, OpenRGB is downloaded by the app on first use.
+//! Everything per user happens without admin rights; `/files` and `/remove-files` are the elevated halves. Fan driver, fan service and lighting come along (`bundle.rs`); `/drivers` (elevated, from the app) sets up the fans again.
+//! A normal start shows the window in `wizard.rs`.
 //! `/quiet` skips the questions; with `/open` (update from the app) the window opens again and errors are shown.
 #![windows_subsystem = "windows"]
 
+mod bundle;
+mod wizard;
+
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -13,16 +18,17 @@ use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES, MOVEFILE_DELAY_UNTIL_REBOOT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_ANY,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_ANY, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE};
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, SHGetKnownFolderPath, ShellExecuteExW, ShellLink, KF_FLAG_DEFAULT,
     SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -32,20 +38,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE,
 };
 
+use bundle::{own_folder, target};
+
 include!(concat!(env!("OUT_DIR"), "/files.rs"));
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const ENTRY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Prismglas");
+/// Where the programs are. Written by the elevated half and only believed from here: the elevated removal empties that folder.
+const PLACE: PCWSTR = w!("Software\\Prismglas");
 const DLL: &str = "glasleiste_tap.dll";
 const SETUP: &str = "Prismglas-Setup.exe";
 /// Payload folder of the battery widget.
 const BATTERY: &str = "WirelessBattery\\";
-/// Exit code of `/files`: done, but Windows still holds the old DLL.
+/// Exit code of `/files`: done, and these bits say what else. Windows still holds the old DLL.
 const DLL_IN_USE: u8 = 2;
+const REBOOT: u8 = 4;
+const DRIVER_FAILED: u8 = 8;
+const SERVICE_FAILED: u8 = 16;
+const LIGHT_FAILED: u8 = 32;
+const DONE: u8 = DLL_IN_USE | REBOOT | DRIVER_FAILED | SERVICE_FAILED | LIGHT_FAILED;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 type Res<T> = Result<T, String>;
 
+#[derive(Clone)]
 struct Dirs {
     /// Programs, only writable for administrators. Not the folder of the fan service: that one deletes its own when it goes.
     bin: PathBuf,
@@ -58,19 +74,36 @@ struct Dirs {
     shortcut: PathBuf,
 }
 
+fn known(id: &windows::core::GUID) -> Res<PathBuf> {
+    // SAFETY: the returned string is NUL-terminated and freed exactly once after the copy.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| e.to_string())?;
+        let s = p.to_string();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from).map_err(|e| e.to_string())
+    }
+}
+
+fn program_files() -> Res<PathBuf> {
+    known(&FOLDERID_ProgramFiles)
+}
+
+/// The folder of the installation, None before 0.9.
+fn installed_dir() -> Option<PathBuf> {
+    let mut b = [0u16; 1024];
+    let mut len = std::mem::size_of_val(&b) as u32;
+    // SAFETY: buffer and its size in bytes belong together; on success it holds a NUL-terminated string.
+    unsafe { (RegGetValueW(HKEY_LOCAL_MACHINE, PLACE, w!("InstallDir"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut len)) == ERROR_SUCCESS).then(|| PCWSTR(b.as_ptr()).to_string().ok())? }.map(PathBuf::from)
+}
+
 fn dirs() -> Res<Dirs> {
-    let get = |id| -> Res<PathBuf> {
-        // SAFETY: the returned string is NUL-terminated and freed exactly once after the copy.
-        unsafe {
-            let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| e.to_string())?;
-            let s = p.to_string();
-            CoTaskMemFree(Some(p.0 as *const _));
-            s.map(PathBuf::from).map_err(|e| e.to_string())
-        }
-    };
+    let get = known;
     let (local, roaming) = (get(&FOLDERID_LocalAppData)?, get(&FOLDERID_RoamingAppData)?);
     Ok(Dirs {
-        bin: get(&FOLDERID_ProgramFiles)?.join("Prismglas App"),
+        bin: match installed_dir() {
+            Some(p) => p,
+            None => own_folder(&program_files()?),
+        },
         old_bin: local.join("glasleiste").join("bin"),
         battery: local.join("Programs").join("WirelessBattery"),
         data: [local.join("glasleiste"), local.join("prismglas"), roaming.join("glasleiste"), roaming.join("prismglas")],
@@ -78,9 +111,17 @@ fn dirs() -> Res<Dirs> {
     })
 }
 
-/// English unless the app is set to German.
+/// The language of the app, before the first start that of Windows.
 fn de() -> bool {
-    dirs().is_ok_and(|d| std::fs::read_to_string(d.data[3].join("app.txt")).is_ok_and(|t| t.lines().any(|l| l.trim() == "lang=de")))
+    static DE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DE.get_or_init(|| {
+        if cfg!(debug_assertions) && std::env::var_os("PRISMGLAS_PREVIEW").is_some_and(|v| v == "de") {
+            return true;
+        }
+        let app = known(&FOLDERID_RoamingAppData).ok().and_then(|d| std::fs::read_to_string(d.join("prismglas").join("app.txt")).ok());
+        // SAFETY: no arguments. The low ten bits are the language, 7 = German.
+        app.and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("lang=").map(|l| l == "de"))).unwrap_or_else(|| unsafe { GetUserDefaultUILanguage() } & 0x3FF == 7)
+    })
 }
 
 fn tr(d: &'static str, e: &'static str) -> &'static str {
@@ -94,13 +135,24 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x.eq_ignore_ascii_case(a));
     let (quiet, open) = (has("/quiet"), has("/open"));
+    // Nobody may change, rename or delete this file while it runs: Windows asks for this one, and it copies itself. 1 = others may only read.
+    // Not for the removal: that runs from the program folder and renames itself.
+    let _held = (!has("/uninstall") && !has("/remove-files")).then(|| std::env::current_exe().and_then(|me| std::fs::OpenOptions::new().read(true).share_mode(1).open(me)));
     // SAFETY: process-wide setting before the first window; sharp text on scaled displays.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) };
     // SAFETY: first COM use of this thread, stays initialised until the process ends.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let r = dirs().and_then(|d| {
+    let r = dirs().and_then(|mut d| {
         if has("/files") {
-            return write_files(&d).map(|dll_in_use| if dll_in_use { DLL_IN_USE } else { 0 });
+            if let Some(to) = args.iter().skip_while(|a| !a.eq_ignore_ascii_case("/files")).find(|a| !a.starts_with('/')) {
+                d.bin = to.into();
+            }
+            return write_files(&d);
+        }
+        if has("/drivers") {
+            // Only the installed copy: it stands where nobody else can write.
+            let ok = bundle::fans(&d.bin) & (DRIVER_FAILED | SERVICE_FAILED) == 0;
+            return Ok(u8::from(!ok));
         }
         if has("/remove-files") {
             return remove_files(&d).map(|()| 0);
@@ -110,7 +162,7 @@ fn main() -> ExitCode {
     match r {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            if !quiet || open {
+            if (!quiet || open) && !e.is_empty() {
                 say(&format!("{}\n\n{e}", tr("Das hat nicht geklappt:", "That did not work:")), MB_OK | MB_ICONERROR);
             }
             ExitCode::FAILURE
@@ -124,43 +176,39 @@ fn say(text: &str, style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_ST
 }
 
 fn install(d: &Dirs, quiet: bool, open: bool) -> Res<()> {
-    let moving = d.old_bin.is_dir();
-    let update = moving || d.bin.join("prismglas.exe").is_file();
-    let ask = if update {
-        tr(
-            "Prismglas aktualisieren?\n\nDie Taskleiste verschwindet kurz und offene Ordnerfenster werden geschlossen. Deine Einstellungen bleiben.",
-            "Update Prismglas?\n\nThe taskbar disappears for a moment and open folder windows are closed. Your settings stay.",
-        )
-    } else {
-        tr(
-            "Prismglas installieren?\n\nEs startet danach mit Windows. Windows fragt gleich einmal nach Administratorrechten. Entfernen kannst du es jederzeit unter Einstellungen > Apps.",
-            "Install Prismglas?\n\nIt will start with Windows. Windows will ask for administrator rights once. You can remove it any time in Settings > Apps.",
-        )
-    };
-    if !quiet && !say(ask, MB_OKCANCEL | MB_ICONQUESTION) {
-        return Ok(());
+    if !quiet {
+        return wizard::run(d.clone(), d.old_bin.is_dir() || d.bin.join("prismglas.exe").is_file());
     }
+    let flags = perform(d, if open { "/files" } else { "/files /quiet" })?;
+    if open {
+        let _ = Command::new(d.bin.join("prismglas.exe")).spawn();
+        if flags & !DLL_IN_USE != 0 {
+            say(&wizard::notes(flags), MB_OK | MB_ICONINFORMATION);
+        }
+    }
+    Ok(())
+}
+
+/// Everything after the questions. The bits of `/files`.
+fn perform(d: &Dirs, files: &str) -> Res<u8> {
+    let moving = d.old_bin.is_dir();
     stop_programs(d);
-    let done = replace(d, quiet, open, moving);
+    let done = replace(d, files, moving);
     if done.is_err() {
         // The version from before goes on.
         let _ = start(d, if moving && d.old_bin.is_dir() { &d.old_bin } else { &d.bin });
         return done;
     }
     start(d, &d.bin)?;
-    if !quiet || open {
-        let _ = Command::new(d.bin.join("prismglas.exe")).spawn();
-    }
-    Ok(())
+    done
 }
 
-fn replace(d: &Dirs, quiet: bool, open: bool, moving: bool) -> Res<()> {
-    let code = elevated(if quiet && !open { "/files /quiet" } else { "/files" });
-    match code {
-        Some(0 | DLL_IN_USE) => {}
+fn replace(d: &Dirs, files: &str, moving: bool) -> Res<u8> {
+    let flags = match elevated(&format!("{files} \"{}\"", d.bin.display())) {
+        Some(f) if f & !DONE == 0 => f,
         None => return Err(tr("Ohne Administratorrechte kann Prismglas nicht installiert werden.", "Prismglas cannot be installed without administrator rights.").into()),
         Some(_) => return Err(tr("Die Dateien konnten nicht geschrieben werden.", "The files could not be written.").into()),
-    }
+    };
     for (name, bytes) in FILES {
         if let Some(rest) = name.strip_prefix(BATTERY) {
             let to = d.battery.join(rest);
@@ -168,29 +216,44 @@ fn replace(d: &Dirs, quiet: bool, open: bool, moving: bool) -> Res<()> {
         }
     }
     register(d, &d.bin.join(SETUP))?;
-    if moving || code == Some(DLL_IN_USE) {
+    if moving || flags & DLL_IN_USE != 0 {
         restart_shell();
     }
     if moving {
         remove_tree(&d.old_bin);
     }
-    Ok(())
+    if flags & LIGHT_FAILED == 0 {
+        remove_tree(&d.data[1].join("openrgb")); // downloaded by the app until 0.8
+    }
+    Ok(flags)
 }
 
-/// The elevated half of the installation. True if the DLL was in use.
-fn write_files(d: &Dirs) -> Res<bool> {
-    let mut dll_in_use = false;
-    for (name, bytes) in FILES.iter().filter(|f| !f.0.starts_with(BATTERY)) {
+/// The elevated half of the installation.
+fn write_files(d: &Dirs) -> Res<u8> {
+    // Before 0.9 nothing came along, so an update brings it too. Later only what is still there gets renewed: the user may have removed the fan part.
+    // SAFETY: no data requested, only whether the value exists.
+    let first = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PLACE, w!("Version"), RRF_RT_ANY, None, None, None) } != ERROR_SUCCESS;
+    let d = &Dirs { bin: bundle::prepare(d)?, ..d.clone() };
+    // Right away: after a failure the next try finds its folder again.
+    set_sz(HKEY_LOCAL_MACHINE, PLACE, w!("InstallDir"), &d.bin.display().to_string())?;
+    let mut flags = 0;
+    for (name, bytes) in FILES.iter().filter(|f| !f.0.starts_with(BATTERY) && ![bundle::OPENRGB, bundle::PAWNIO].contains(&f.0)) {
         let to = d.bin.join(name);
-        let replaced = put(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
-        dll_in_use |= replaced && *name == DLL;
+        if put(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))? && *name == DLL {
+            flags |= DLL_IN_USE;
+        }
     }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let setup = d.bin.join(SETUP);
     if me != setup {
         std::fs::copy(&me, &setup).map_err(|e| format!("{}: {e}", setup.display()))?;
     }
-    Ok(dll_in_use)
+    flags |= bundle::lighting(&d.bin);
+    if first || fan_service() {
+        flags |= bundle::fans(&d.bin);
+    }
+    set_sz(HKEY_LOCAL_MACHINE, PLACE, w!("Version"), env!("CARGO_PKG_VERSION"))?;
+    Ok(flags)
 }
 
 /// Runs this program again with administrator rights and waits. Its exit code, None if the prompt was declined.
@@ -244,15 +307,15 @@ fn put(to: &Path, bytes: &[u8]) -> std::io::Result<bool> {
 }
 
 fn register(d: &Dirs, setup: &Path) -> Res<()> {
-    set_sz(RUN, w!("glasleiste"), &format!("conhost.exe --headless \"{}\" run", d.bin.join("glasleiste.exe").display()))?;
-    set_sz(RUN, w!("WirelessBattery"), &format!("\"{}\"", d.battery.join("WirelessBattery.exe").display()))?;
-    set_sz(ENTRY, w!("DisplayName"), "Prismglas")?;
-    set_sz(ENTRY, w!("DisplayVersion"), env!("CARGO_PKG_VERSION"))?;
-    set_sz(ENTRY, w!("Publisher"), "bimonator")?;
-    set_sz(ENTRY, w!("DisplayIcon"), &d.bin.join("prismglas.exe").display().to_string())?;
-    set_sz(ENTRY, w!("InstallLocation"), &d.bin.display().to_string())?;
-    set_sz(ENTRY, w!("UninstallString"), &format!("\"{}\" /uninstall", setup.display()))?;
-    for (k, v) in [(w!("NoModify"), 1u32), (w!("NoRepair"), 1), (w!("EstimatedSize"), FILES.iter().map(|f| f.1.len() as u32).sum::<u32>() / 1024)] {
+    set_sz(HKEY_CURRENT_USER, RUN, w!("glasleiste"), &format!("conhost.exe --headless \"{}\" run", d.bin.join("glasleiste.exe").display()))?;
+    set_sz(HKEY_CURRENT_USER, RUN, w!("WirelessBattery"), &format!("\"{}\"", d.battery.join("WirelessBattery.exe").display()))?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("DisplayName"), "Prismglas")?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("DisplayVersion"), env!("CARGO_PKG_VERSION"))?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("Publisher"), "bimonator")?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("DisplayIcon"), &d.bin.join("prismglas.exe").display().to_string())?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("InstallLocation"), &d.bin.display().to_string())?;
+    set_sz(HKEY_CURRENT_USER, ENTRY, w!("UninstallString"), &format!("\"{}\" /uninstall", setup.display()))?;
+    for (k, v) in [(w!("NoModify"), 1u32), (w!("NoRepair"), 1), (w!("EstimatedSize"), (size(&d.bin) / 1024) as u32)] {
         // SAFETY: the pointer is to a 4-byte value that outlives the call.
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, ENTRY, k, REG_DWORD.0, Some((&raw const v).cast()), 4) }.ok().map_err(|e| e.to_string())?;
     }
@@ -264,10 +327,14 @@ fn register(d: &Dirs, setup: &Path) -> Res<()> {
     }
 }
 
-fn set_sz(key: PCWSTR, name: PCWSTR, value: &str) -> Res<()> {
+fn size(p: &Path) -> u64 {
+    std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { size(&e.path()) } else { m.len() })).sum()
+}
+
+fn set_sz(root: HKEY, key: PCWSTR, name: PCWSTR, value: &str) -> Res<()> {
     let v = HSTRING::from(value);
     // SAFETY: HSTRING is NUL-terminated; the size includes the terminator.
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() as u32 + 1) * 2) }.ok().map_err(|e| e.to_string())
+    unsafe { RegSetKeyValueW(root, key, name, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() as u32 + 1) * 2) }.ok().map_err(|e| e.to_string())
 }
 
 fn start(d: &Dirs, bin: &Path) -> Res<()> {
@@ -397,12 +464,18 @@ fn remove_tree(p: &Path) -> bool {
     })
 }
 
-/// The elevated half of the removal: first the fan service (it gives the fans back to the BIOS), then the programs.
-fn remove_files(d: &Dirs) -> Res<()> {
+fn fan_service() -> bool {
     let key = w!("SYSTEM\\CurrentControlSet\\Services\\PrismglasFan");
     // SAFETY: no data requested, only whether the value exists.
-    let service = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("ImagePath"), RRF_RT_ANY, None, None, None) } == ERROR_SUCCESS;
-    if service {
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("ImagePath"), RRF_RT_ANY, None, None, None) == ERROR_SUCCESS }
+}
+
+/// The elevated half of the removal: first the fan service (it gives the fans back to the BIOS), then the programs.
+fn remove_files(d: &Dirs) -> Res<()> {
+    if !bundle::removable(&d.bin) {
+        return Err(format!("{}\n{}", tr("Dieser Ordner gehört nicht mehr Prismglas und bleibt unberührt:", "This folder no longer belongs to Prismglas and is left alone:"), d.bin.display()));
+    }
+    if fan_service() {
         let exe = d.bin.join("prismglas-fansvc.exe");
         let ok = Command::new(&exe).arg("uninstall").creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success());
         if !ok {
@@ -410,6 +483,13 @@ fn remove_files(d: &Dirs) -> Res<()> {
         }
     }
     clear(&d.bin);
+    // SAFETY: static strings; what is missing only returns an error. While the folder is still there (until Windows restarts), it stays known.
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PLACE, w!("Version"));
+        if !d.bin.exists() {
+            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, PLACE);
+        }
+    }
     Ok(())
 }
 

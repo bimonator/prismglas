@@ -198,7 +198,8 @@ impl App {
         let l = self.lang;
         let (demo, drives, dark) = (self.demo, s.drives.clone(), ui.visuals().dark_mode);
         let ctx = ui.ctx().clone();
-        let space = self.space.get(&ctx, move || if demo { demo_space(&drives) } else { space::scan(&drives) });
+        let file = self.paths.logs.join("space.txt");
+        let space = self.space.get(&ctx, move || if demo { demo_space(&drives) } else { space::cached(&file, &drives) });
         let mut clean = false;
         // The part the pointer is on, in one of the bars or in the list below them: lit up in all of them.
         let id = ui.scope_id().with("part");
@@ -326,9 +327,10 @@ impl App {
         });
         if go && !self.demo {
             self.space.reset();
-            self.space.get(ctx, || {
+            let file = self.paths.logs.join("space.txt");
+            self.space.get(ctx, move || {
                 space::clean();
-                space::scan(&prismglas_sys::stats::drives())
+                space::rescan(&file, &prismglas_sys::stats::drives())
             });
         }
         self.cleaning = !(go || no || closed);
@@ -441,7 +443,7 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(tr(l, "Profile", "Profiles"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(muted(tr(l, "Lüfter, Licht und Glas mit einem Klick", "Fans, lights and glass in one click"))));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(muted(if prismglas_sys::windows_11() { tr(l, "Lüfter, Licht und Glas mit einem Klick", "Fans, lights and glass in one click") } else { tr(l, "Lüfter und Licht mit einem Klick", "Fans and lights in one click") })));
             });
             let gap = 8.0;
             let wide = ((ui.available_width() - 2.0 * gap) / 3.0).floor();

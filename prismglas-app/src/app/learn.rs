@@ -54,6 +54,7 @@ impl Task {
     fn why(self, l: Lang) -> &'static str {
         match self {
             Task::Ram => tr(l, "Arbeitsspeicher läuft ab Werk oft langsamer, als auf der Packung steht. Im BIOS schaltet das Profil XMP (Intel) oder EXPO (AMD) den vollen Takt ein. Das bringt vor allem Spielen mehr Bilder pro Sekunde.", "Memory often runs slower than the box says until you change it. In the BIOS, the profile XMP (Intel) or EXPO (AMD) turns on the full speed. Games gain the most from it."),
+            Task::Start if !prismglas_sys::windows_11() => tr(l, "Startet Prismglas mit Windows, sind Licht und Lüfter sofort so, wie du sie eingestellt hast.", "If Prismglas starts with Windows, lights and fans are right from the first second."),
             Task::Start => tr(l, "Startet Prismglas mit Windows, sind Licht, Lüfter und Glas sofort so, wie du sie eingestellt hast.", "If Prismglas starts with Windows, lights, fans and glass are right from the first second."),
             Task::Space => tr(l, "Windows und SSDs brauchen freien Platz zum Arbeiten. Unter etwa 10 % wird der PC spürbar langsamer, und Updates können scheitern.", "Windows and SSDs need free room to work. Below about 10 % the PC gets noticeably slower and updates can fail."),
             Task::Drives => tr(l, "Jedes Laufwerk nutzt sich ab und meldet selbst, wie viel Leben es noch hat. Wer das im Blick hat, sichert seine Daten rechtzeitig.", "Every drive wears out and reports how much life is left. Keep an eye on it and you back up your data in time."),
