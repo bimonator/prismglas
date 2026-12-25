@@ -104,7 +104,7 @@ impl Lights {
                 // Has to stay without the server.
                 let mut cfg = cfg.clone();
                 (cfg.light.kind, cfg.light.color) = (Kind::Static, c);
-                cfg.zones.iter_mut().for_each(|z| z.own = None);
+                cfg.zones.iter_mut().filter(|z| z.name != keyboard::EDGE).for_each(|z| z.own = None); // its colours are fixed
                 rgbwork::apply_state(m, d.index, &cfg).is_ok()
             };
         }

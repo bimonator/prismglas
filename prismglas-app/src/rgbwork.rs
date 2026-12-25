@@ -1,7 +1,7 @@
 //! Worker thread for all `prismglas_rgb` calls (they block): the UI only sends commands and polls results.
 
 use crate::config::{DeviceCfg, Kind};
-use prismglas_rgb::{Device, Rgb, RgbError, RgbManager, ZoneEffect, ZoneInfo};
+use prismglas_rgb::{keyboard, Device, Rgb, RgbError, RgbManager, ZoneEffect, ZoneInfo};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -37,7 +37,9 @@ pub struct Worker {
 /// Saved state onto a device: LED counts of the addressable connectors first, then the looks.
 pub fn apply_state(mgr: &RgbManager, device: u32, cfg: &DeviceCfg) -> Result<(), RgbError> {
     if cfg.light.kind == Kind::Picture && !cfg.keys.is_empty() {
-        return mgr.picture(device, &cfg.keys.iter().map(|c| Rgb(c[0], c[1], c[2])).collect::<Vec<_>>(), cfg.light.brightness);
+        let side = cfg.light_of(keyboard::EDGE);
+        let side = keyboard::edge(side.effect(), side.brightness); // before the picture, see there
+        return mgr.picture(device, &cfg.keys.iter().map(|c| Rgb(c[0], c[1], c[2])).collect::<Vec<_>>(), cfg.light.brightness).and(side);
     }
     let zones = mgr.zones(device)?;
     let own: Vec<ZoneEffect> = zones.iter().filter_map(|z| cfg.zone(&z.name)?.own.map(|l| ZoneEffect { zone: z.name.clone(), effect: l.effect(), brightness: l.brightness })).collect();

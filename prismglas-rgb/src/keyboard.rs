@@ -1,15 +1,17 @@
 //! Sharkoon SKILLER SGK25: colours over the cable. OpenRGB leaves keyboards with this USB id (258A:0049) alone, because many
 //! different ones share it and a wrong *settings* report destroys some of them.
-//! So: only the keyboard that calls itself SKILLER SGK25, and only report 8, the live picture of its LEDs. It lives in the
-//! keyboard's memory until the power goes, nothing is stored. Reports 5 and 6 (settings, firmware) are never sent.
+//! So: only the keyboard that calls itself SKILLER SGK25. The keys take report 8, the live picture of their LEDs. It lives in the
+//! keyboard's memory until the power goes, nothing is stored. The light at the sides is not in that picture, it is a setting:
+//! see `edge`, the only place that sends reports 5 and 6, and only for the settings page.
 //! Layout of report 8 after github.com/slimani-dev/k631 and github.com/Saka-CS/redragon-ks82b-rgb.
 
 use crate::{Effect, Rgb, RgbError};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::HSTRING;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CR_SUCCESS};
-use windows::Win32::Devices::HumanInterfaceDevice::{HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HidP_GetValueCaps, HidP_Feature, HIDP_CAPS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA};
+use windows::Win32::Devices::HumanInterfaceDevice::{HidD_FreePreparsedData, HidD_GetFeature, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HidP_GetValueCaps, HidP_Feature, HIDP_CAPS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 
@@ -23,6 +25,17 @@ const COLUMNS: usize = 16;
 /// While the keyboard plays an effect of its own, one picture is not shown, 20 in a row are; after that single ones are enough (tried on a real SGK25).
 const FRAMES: u32 = 20;
 const GAP: Duration = Duration::from_millis(50);
+
+/// Name of the zone for the light at both sides.
+pub const EDGE: &str = "Side light";
+/// The settings page is flash at C600. The keyboard writes to ANY address it is told, its own program included (B600 on this
+/// model, where sister models keep their settings): never make this a parameter.
+const SETTINGS: u8 = 0xC6;
+const SETTINGS_LEN: usize = 1032;
+/// The keyboard answers with 8 bytes of header and 254 of the page, and fills in the rest of the page by itself when written.
+const PAGE: std::ops::Range<usize> = 8..262;
+/// Effect, colour, brightness, speed of the side light in that answer.
+const EDGE_AT: std::ops::Range<usize> = 0x1C..0x20;
 
 /// Kept open: it belongs to the checked keyboard and dies when that is pulled out. Asking for the name before every picture failed now and then.
 static OPEN: Mutex<Option<Handle>> = Mutex::new(None);
@@ -145,16 +158,20 @@ fn open(path: &str, access: u32) -> Option<Handle> {
 
 /// Path of the part of the keyboard that takes the picture. Only asks, sends nothing.
 pub fn find() -> Option<String> {
-    interfaces().into_iter().find(|p| p.to_ascii_lowercase().contains("vid_258a&pid_0049&mi_01") && open(p, 0).is_some_and(|h| is_ours(&h)))
+    find_part(REPORT, LEN)
 }
 
-/// The name, and exactly one feature report: number 8 with 381 bytes on the maker's own page.
-fn is_ours(h: &Handle) -> bool {
+fn find_part(report: u8, len: usize) -> Option<String> {
+    interfaces().into_iter().find(|p| p.to_ascii_lowercase().contains("vid_258a&pid_0049&mi_01") && open(p, 0).is_some_and(|h| is_ours(&h, report, len)))
+}
+
+/// The name, and exactly one feature report on the maker's own page: this one, with this length.
+fn is_ours(h: &Handle, report: u8, len: usize) -> bool {
     let mut name = [0u16; 126];
     let mut data = PHIDP_PREPARSED_DATA::default();
     // While it takes pictures it sometimes does not answer at once.
     // SAFETY: the buffer is passed with its size.
-    let named = (0..3).any(|i| {
+    let named = (0..5).any(|i| {
         std::thread::sleep(GAP * i);
         unsafe { HidD_GetProductString(h.0, name.as_mut_ptr().cast(), size_of_val(&name) as u32) }
     });
@@ -170,7 +187,7 @@ fn is_ours(h: &Handle) -> bool {
         let _ = HidP_GetValueCaps(HidP_Feature, values.as_mut_ptr(), &mut n, data);
         let _ = HidD_FreePreparsedData(data);
         let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-        String::from_utf16_lossy(&name[..end]).trim() == NAME && (caps.UsagePage, caps.FeatureReportByteLength as usize, n) == (0xFF00, LEN, 1) && values[0].ReportID == REPORT
+        String::from_utf16_lossy(&name[..end]).trim() == NAME && (caps.UsagePage, caps.FeatureReportByteLength as usize, n) == (0xFF00, len, 1) && values[0].ReportID == report
     }
 }
 
@@ -244,12 +261,128 @@ fn send(f: &[u8; LEN], long: bool) -> Result<(), RgbError> {
         if i > 0 {
             std::thread::sleep(GAP);
         }
-        // SAFETY: the report has the length the keyboard asked for (checked in `find`).
-        if !unsafe { HidD_SetFeature(h.0, f.as_ptr().cast(), LEN as u32) } {
+        // It says no now and then, above all right after storing the side light.
+        let taken = (0..3).any(|i| {
+            std::thread::sleep(GAP * i);
+            // SAFETY: the report has the length the keyboard asked for (checked in `find`).
+            unsafe { HidD_SetFeature(h.0, f.as_ptr().cast(), LEN as u32) }
+        });
+        if !taken {
             return Err(bad("did not take the colours")); // the handle is dropped: next time it is looked for again
         }
     }
     *open_one = Some(h);
+    Ok(())
+}
+
+/// The side light as the keyboard's own setting. Its LEDs have fixed colours (one wire each, where a key has three): there is
+/// only off, still, a wave and breathing.
+fn edge_look(effect: Effect, brightness: u8) -> [u8; 4] {
+    const WHITE: u8 = 6; // only the red part of this colour reaches the LEDs
+    let fifth = |v: u8| (v.min(100) + 12) / 25;
+    let (mode, speed) = match effect {
+        Effect::Off => (0, 2),
+        _ if brightness == 0 => (0, 2),
+        Effect::Rainbow { speed } => (1, fifth(speed)),
+        Effect::Static(_) | Effect::ColorCycle { .. } => (3, 2),
+        Effect::Breathing { speed, .. } => (4, fifth(speed)),
+    };
+    [mode, WHITE, brightness.min(100).div_ceil(25), speed]
+}
+
+/// Is this the settings page as an SGK25 has it? Both marks, and values in the four places that make sense there.
+fn is_settings(a: &[u8; SETTINGS_LEN]) -> bool {
+    a[..8] == [6, 0x83, SETTINGS, 0, 0, 0, 0, 0] && a[0x0E..0x10] == [0x5A, 0xA5] && a[0x89..0x8B] == [0x5A, 0xA5] && a[EDGE_AT].iter().zip([4, 6, 4, 4]).all(|(v, max)| *v <= max)
+}
+
+/// The page back to the keyboard with nothing changed but the side light.
+fn settings_with(answer: &[u8; SETTINGS_LEN], look: [u8; 4]) -> [u8; SETTINGS_LEN] {
+    let mut out = [0u8; SETTINGS_LEN];
+    out[..3].copy_from_slice(&[6, 0x03, SETTINGS]);
+    out[PAGE].copy_from_slice(&answer[PAGE]);
+    out[EDGE_AT].copy_from_slice(&look);
+    out
+}
+
+struct Settings {
+    ask: Handle,
+    data: Handle,
+}
+
+impl Settings {
+    fn open() -> Option<Settings> {
+        let part = |report, len| find_part(report, len).and_then(|p| open(&p, GENERIC_READ.0 | GENERIC_WRITE.0));
+        Some(Settings { ask: part(5, 6)?, data: part(6, SETTINGS_LEN)? })
+    }
+
+    /// `Ok(None)` = an answer, but not the page of an SGK25. `Err` = none at all: it is deaf now and then for up to a second,
+    /// above all after pictures. Only counts if it comes twice alike: a picture for the keys may get in between.
+    fn read(&self) -> Result<Option<[u8; SETTINGS_LEN]>, RgbError> {
+        let once = || {
+            let mut a = [0u8; SETTINGS_LEN];
+            a[0] = 6;
+            // SAFETY: both buffers have the length of their report (checked in `find_part`).
+            unsafe {
+                HidD_SetFeature(self.ask.0, [5u8, 0x83, SETTINGS, 0, 0, 0].as_ptr().cast(), 6) && {
+                    std::thread::sleep(GAP);
+                    HidD_GetFeature(self.data.0, a.as_mut_ptr().cast(), SETTINGS_LEN as u32)
+                }
+            }
+            .then_some(a)
+        };
+        let mut answered = false;
+        for i in 0..6 {
+            std::thread::sleep(2 * GAP * i);
+            if let Some(a) = once() {
+                answered = true;
+                if is_settings(&a) && once() == Some(a) {
+                    return Ok(Some(a));
+                }
+            }
+        }
+        if answered { Ok(None) } else { Err(RgbError(format!("{NAME}: does not answer"))) }
+    }
+}
+
+/// This keyboard has a side light we know how to set. Changes nothing.
+pub fn has_edge() -> bool {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    if !SEEN.load(Relaxed) && Settings::open().is_some_and(|s| !matches!(s.read(), Ok(None))) {
+        SEEN.store(true, Relaxed);
+    }
+    SEEN.load(Relaxed)
+}
+
+/// Sets the light at the sides. It is stored in the keyboard, so it is only written if it is not so already.
+/// Afterwards the keyboard shows its own effect on the keys: send their picture after this, not before.
+pub fn edge(effect: Effect, brightness: u8) -> Result<(), RgbError> {
+    /// What was set last. Asking the keyboard every time a colour of the keys changes would only get in its way.
+    static SHOWN: Mutex<Option<[u8; 4]>> = Mutex::new(None);
+    let look = edge_look(effect, brightness);
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *shown == Some(look) {
+        return Ok(());
+    }
+    let Some(s) = Settings::open() else { return Ok(()) };
+    let Some(now) = s.read()? else { return Ok(()) }; // none that we know
+    let new = settings_with(&now, look);
+    // The keyboard uses one buffer for the cable and for storing by itself (after FN keys). If both meet, the page is lost and it
+    // goes back to factory settings (seen once in 17 writes). Then the whole page is sent again: it holds the settings of the user.
+    let mut ok = now[PAGE] == new[PAGE];
+    for i in 0..3 {
+        if ok {
+            break;
+        }
+        std::thread::sleep(20 * GAP * i);
+        // SAFETY: the buffer has the length of the report (checked in `find_part`).
+        let sent = unsafe { HidD_SetFeature(s.data.0, new.as_ptr().cast(), SETTINGS_LEN as u32) };
+        std::thread::sleep(6 * GAP); // it writes its flash
+        ok = sent && matches!(s.read(), Ok(Some(a)) if a[PAGE] == new[PAGE]);
+    }
+    if !ok {
+        return Err(RgbError(format!("{NAME}: did not take the side light")));
+    }
+    *shown = Some(look);
     Ok(())
 }
 
@@ -283,6 +416,40 @@ mod tests {
         assert_eq!((&f[4..7], &f[379..]), (&[100, 50, 0][..], &[100, 50, 0][..]));
         let r = frame(Effect::Rainbow { speed: 0 }, 100, s(0));
         assert!(r[4..7] == r[4 + 15..7 + 15] && r[4..7] != r[4 + 18..7 + 18], "a column has one colour");
+    }
+
+    #[test]
+    fn only_the_side_light_changes() {
+        let mut a = [0u8; SETTINGS_LEN];
+        for (i, b) in a[PAGE].iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        a[..8].copy_from_slice(&[6, 0x83, 0xC6, 0, 0, 0, 0, 0]);
+        for at in [0x0E, 0x89] {
+            a[at..at + 2].copy_from_slice(&[0x5A, 0xA5]);
+        }
+        a[EDGE_AT].copy_from_slice(&[4, 6, 1, 4]);
+        assert!(is_settings(&a));
+        let w = settings_with(&a, [3, 6, 4, 2]);
+        assert_eq!(w[..8], [6, 3, 0xC6, 0, 0, 0, 0, 0], "never another address: it could be the program of the keyboard");
+        let changed: Vec<usize> = PAGE.filter(|i| a[*i] != w[*i]).collect();
+        assert_eq!(changed, [0x1C, 0x1E, 0x1F]);
+        assert!(w[PAGE.end..].iter().all(|b| *b == 0));
+        for (at, v) in [(2, 0xB6), (0x0E, 0), (0x89, 0), (0x1C, 5), (0x1D, 7)] {
+            let mut b = a;
+            b[at] = v;
+            assert!(!is_settings(&b), "byte {at:02x}");
+        }
+    }
+
+    #[test]
+    fn side_light_looks() {
+        let c = Rgb(0, 0, 255);
+        assert_eq!(edge_look(Effect::Off, 100)[0], 0);
+        assert_eq!(edge_look(Effect::Static(c), 0)[0], 0, "no brightness is off");
+        assert_eq!(edge_look(Effect::Static(c), 1), [3, 6, 1, 2]);
+        assert_eq!(edge_look(Effect::Rainbow { speed: 0 }, 100), [1, 6, 4, 0]);
+        assert_eq!(edge_look(Effect::Breathing { color: c, speed: 255 }, 255), [4, 6, 4, 4]);
     }
 
     #[test]

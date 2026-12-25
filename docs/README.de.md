@@ -15,7 +15,7 @@ Prismglas macht die Alltagsdinge an einem Ort. Bild anklicken, gilt sofort. Im H
 ## Was drin ist
 
 - **Glas** für Taskleiste, Startmenü, Suche, Windows-Einstellungen und die Tab-Leiste im Datei-Explorer
-- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses. Auf dieser Tastatur malst du eigene Bilder, Taste für Taste
+- **Beleuchtung** für Mainboard und andere Geräte, die OpenRGB kann (auch PS4- und PS5-Controller), dazu die Sharkoon SKILLER SGK25, auf einem Bild deines Gehäuses. Auf dieser Tastatur malst du eigene Bilder, Taste für Taste, und stellst die Leiste an den Seiten ein (ihre Farben sind fest)
 - **Farbe von selbst**: das Licht folgt dem laufenden Spiel oder dem Bildschirm
 - **Lüfter**: leise, normal, volle Leistung oder eigene Kurve, fließend oder in Stufen, nach Prozessor oder der wärmeren Grafikkarte
 - **Treiber**: NVIDIA und Windows Update mit einem Klick, ein Hinweis bei neuen, und die BIOS-Seite deines Mainboards

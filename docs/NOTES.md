@@ -234,10 +234,19 @@ unique id, not index. A device-wide mode does not clear zone modes: zones withou
 `lights.txt`: `device=<name>|<effect>|<RRGGBB>|<speed>|<brightness>`, `zone=<name>|<leds>|<place>|<own look or empty>`; "#2" = second device of that name.
 Without it the app reads `rgb.json` of version 0.1. The board cannot know where a strip is, so the user places it (`identify` blinks one zone).
 **Sharkoon SKILLER SGK25** (258A:0049, `prismglas-rgb/src/keyboard.rs`): the id is shared by many keyboards and wrong *settings* reports (5 and 6) destroy some of
-them. Only feature report 8 is sent, the live picture of the LEDs (126 x RGB, not stored), and only to a keyboard that names itself so and declares exactly this
+them. The keys take only feature report 8, the live picture of the LEDs (126 x RGB, not stored), and only on a keyboard that names itself so and declares exactly this
 report. Written after two open projects for sister models; tried on the real keyboard on 2026-12-24: a single picture is lost while an effect of its own runs, 20 in a row (50 ms apart) stay, after that single ones are enough. The device is opened once, asking for its name before every picture failed now and then. FN + right arrow brings its own effects back. It appears as device 1000 behind those of the server and shows
 only still pictures by itself (`Device::played`). Breathing, color cycle and rainbow are played by the background process (`follow.rs`, 20 pictures a second, `--follow`, or `--apply` stays);
 it reads `lights.txt` twice a second, waits while the automatic color is on, and ends itself once the effect no longer moves. Watched on the real keyboard on 2026-12-24: smooth, typing unaffected.
+
+**Side light of the SGK25** (`keyboard::edge`, zone "Side light", worked out on 2026-12-25 by reading the keyboard's own program): 16 LEDs, 8 per side, outside of
+the live picture. The program puts out three wires per key but only one (red) for these, so their colours are fixed and only the brightness of each can change: no
+own colour, by no software. They follow four bytes of the settings page. Read: SET feature 5 `05 83 C6 00 00 00`, GET feature 6 (1032 bytes; 8 header, then 254 of the
+page). Bytes 1C..1F of the answer: effect (0 off, 1 wave, 2 colour cycle, 3 still, 4 breathing), colour 0..6 (6 = white; one without red stays dark), brightness 0..4,
+speed 0..4. Write: SET feature 6 `06 03 C6 00 00 00 00 00` + the 254 bytes + zeros; it takes effect at once and is stored in flash. FN + AltGr changes the same byte.
+**The keyboard writes to any address it is told: B6, the settings page of sister models, is program code here. Only ever C6.** A lost page (seen once: its buffer is
+shared with its own storing after FN keys) makes it load factory settings, so a failed write is repeated with the whole page. After pictures it is deaf for up to a
+second (error 31). A write drops the picture of the keys, so the side light goes first.
 
 ## Automatic colour (`prismglas-app/src/follow.rs`)
 `lights_follow=off|game|screen` in app.txt. `--apply` (at login) stays as a background process if it is on, the window starts `--follow`; a mutex keeps it single, it

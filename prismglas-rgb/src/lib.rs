@@ -396,7 +396,10 @@ impl RgbManager {
     /// A listed zone that has no modes of its own on a zone-mode device just follows `base`.
     pub fn apply_zones(&self, device: u32, base: Effect, brightness: u8, sizes: &[(String, u32)], own: &[ZoneEffect]) -> Result<(), RgbError> {
         if device == KEYBOARD {
-            return keyboard::apply(base, brightness);
+            // The side light first: the keyboard drops the picture of its keys when it is set. Its trouble must not keep the keys dark.
+            let (e, b) = own.iter().find(|o| o.zone == keyboard::EDGE).map_or((base, brightness), |o| (o.effect, o.brightness));
+            let side = keyboard::edge(e, b);
+            return keyboard::apply(base, brightness).and(side);
         }
         let mut c = Client::connect()?;
         let (id, ctrl) = c.controller_checked(device)?;
@@ -458,7 +461,8 @@ impl RgbManager {
     /// Zones (connectors) of a device with their LED counts.
     pub fn zones(&self, device: u32) -> Result<Vec<ZoneInfo>, RgbError> {
         if device == KEYBOARD {
-            return Ok(Vec::new());
+            let edge = ZoneInfo { index: 0, name: keyboard::EDGE.into(), kind: "linear".into(), leds_min: 16, leds_max: 16, leds_count: 16 };
+            return Ok(keyboard::has_edge().then_some(edge).into_iter().collect());
         }
         let ctrl = Client::connect()?.controller_checked(device)?.1;
         Ok(zone_infos(&ctrl))

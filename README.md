@@ -15,7 +15,7 @@ Prismglas does the everyday things in one place. Click a picture, it applies at 
 ## What you get
 
 - **Glass** for taskbar, Start menu, search, Windows Settings and the tab bar of File Explorer
-- **Lighting** for your motherboard and other devices OpenRGB supports (also PS4 and PS5 controllers), plus the Sharkoon SKILLER SGK25 keyboard, on a picture of your case. On that keyboard you can paint your own pictures, key by key
+- **Lighting** for your motherboard and other devices OpenRGB supports (also PS4 and PS5 controllers), plus the Sharkoon SKILLER SGK25 keyboard, on a picture of your case. On that keyboard you can paint your own pictures, key by key, and set the light at its sides (its colors are fixed)
 - **Automatic color**: the lights follow the running game or the screen
 - **Fans**: quiet, normal, full power or your own curve, smooth or in steps, following the processor or the warmer graphics card
 - **Drivers**: NVIDIA and Windows Update with one click, a hint when new ones are out, and the BIOS page of your board

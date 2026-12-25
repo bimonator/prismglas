@@ -545,6 +545,7 @@ impl App {
         if self.demo {
             let d = |i, n: &str, k: &str| Device { index: i, name: n.into(), kind: k.into(), native_modes: vec![], zone_modes: true, played: k == "Keyboard" };
             let z = |i, n: &str, min, max| ZoneInfo { index: i, name: n.into(), kind: "linear".into(), leds_min: min, leds_max: max, leds_count: 0 };
+            self.zones.insert(0, vec![z(0, prismglas_rgb::keyboard::EDGE, 16, 16)]);
             self.zones.insert(1, vec![z(0, "D_LED1", 0, 1024), z(1, "D_LED2", 0, 1024), z(2, "LED_C1", 1, 1), z(3, "LED_C2", 1, 1)]);
             self.set_devices(vec![d(0, "Demo Keyboard", "Keyboard"), d(1, "B760 GAMING X DDR4", "Motherboard"), d(2, "Demo Mouse", "Mouse")]);
             self.sel_zone = self.rgb.devices.first().and_then(|d| d.zones.first()).map(|z| z.name.clone());
@@ -1025,7 +1026,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         // Widget ids settle in the first frames; a click is press and release in frames of their own.
         let mut run = |app: &mut App, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 1500.0))), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 2000.0))), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
             out.textures_delta.clear();
             out.shapes
@@ -1082,6 +1083,14 @@ mod tests {
         click(&mut app, "Heart");
         assert_eq!(led(&app, "Tab"), [0; 3]);
         assert_ne!(led(&app, "R"), [0; 3]);
+        // Its side light has a look of its own, until it goes with the keys again.
+        let side = |app: &App| app.rgb.device("Demo Keyboard").unwrap().zone(prismglas_rgb::keyboard::EDGE).and_then(|z| z.own).map(|l| l.kind);
+        assert_eq!(side(&app), None);
+        click(&mut app, "Wave");
+        click(&mut app, "Solid");
+        assert_eq!((side(&app), app.rgb.device("Demo Keyboard").unwrap().light.kind), (Some(Kind::Rainbow), Kind::Static), "the keys leave it alone");
+        click(&mut app, "Like the keys");
+        assert_eq!(side(&app), None);
         click(&mut app, "B760 GAMING X DDR4");
         click(&mut app, "Everything");
         assert_eq!(app.sel_zone, None);

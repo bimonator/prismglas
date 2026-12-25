@@ -3,6 +3,7 @@
 use super::*;
 use crate::config::{Light, Place, DEFAULT_LEDS};
 use crate::rgbwork::Cmd;
+use prismglas_rgb::keyboard::EDGE;
 
 /// A forgotten blink test ends by itself.
 const BLINK: Duration = Duration::from_secs(30);
@@ -420,13 +421,17 @@ impl App {
                 Some(z) => cfg.zone_mut(z).own = Some(light),
                 None => {
                     cfg.light = light;
-                    cfg.zones.iter_mut().for_each(|z| z.own = None); // "everything" means everything
+                    cfg.zones.iter_mut().filter(|z| z.name != EDGE).for_each(|z| z.own = None); // "everything" means everything, the side light has a card of its own
                 }
             }
         }
         if cfg.light.kind == Kind::Picture {
             ui.add_space(4.0);
             super::keys::card(ui, self.lang, &mut cfg);
+        }
+        if zones.iter().any(|z| z.name == EDGE) {
+            ui.add_space(4.0);
+            self.edge_card(ui, &mut cfg);
         }
         ui.add_space(4.0);
         card(ui, |ui| self.off_row(ui));
@@ -515,7 +520,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for (d, key) in self.devices.iter().zip(&self.keys) {
                     let sel = d.index == self.sel_dev;
-                    let light = self.rgb.device(key).map(|c| c.zones.iter().find_map(|z| z.own).unwrap_or(c.light));
+                    let light = self.rgb.device(key).map(|c| c.zones.iter().filter(|z| z.name != EDGE).find_map(|z| z.own).unwrap_or(c.light));
                     let r = ui::tile(ui, vec2(w, 112.0), 12.0, sel, |p, r| {
                         device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), &d.kind, laptop, light, self.rgb.device(key).map_or(&[], |c| &c.keys), ui::text2());
                         label(p, r, &d.name, if sel { ui::text() } else { ui::text2() });
@@ -672,6 +677,43 @@ impl App {
         ui::segmented(ui, &mut n, &items, false);
         if n != before {
             cfg.zone_mut(&z.name).leds = Some(n);
+        }
+    }
+
+    /// The light at the sides of the keyboard: like the keys, or a look of its own.
+    fn edge_card(&self, ui: &mut Ui, cfg: &mut crate::config::DeviceCfg) {
+        let l = self.lang;
+        let mut own = cfg.zone(EDGE).and_then(|z| z.own);
+        let before = own;
+        card(ui, |ui| {
+            ui.heading(tr(l, "Seitenleiste", "Side light"));
+            ui.label(dim(tr(l, "Ihre Farben sind fest eingebaut, ändern lassen sich Effekt, Helligkeit und Tempo", "Its colors are built in, you can change effect, brightness and speed")));
+            let mut kind = own.map(|x| x.kind);
+            let items = [
+                (None, tr(l, "Wie die Tasten", "Like the keys")),
+                (Some(Kind::Off), tr(l, "Aus", "Off")),
+                (Some(Kind::Static), tr(l, "Still", "Still")),
+                (Some(Kind::Rainbow), tr(l, "Welle", "Wave")),
+                (Some(Kind::Breathing), tr(l, "Atmen", "Breathing")),
+            ];
+            ui::segmented(ui, &mut kind, &items, false);
+            if kind != own.map(|x| x.kind) {
+                own = kind.map(|kind| Light { kind, ..own.unwrap_or(cfg.light) });
+            }
+            let Some(x) = own.as_mut().filter(|x| x.kind != Kind::Off) else { return };
+            ui.horizontal(|ui| {
+                row_label(ui, tr(l, "Helligkeit", "Brightness"));
+                ui::slider(ui, &mut x.brightness, SLIDER_W);
+            });
+            ui.add_enabled_ui(x.kind.uses_speed(), |ui| {
+                ui.horizontal(|ui| {
+                    row_label(ui, tr(l, "Geschwindigkeit", "Speed"));
+                    ui::slider(ui, &mut x.speed, SLIDER_W);
+                });
+            });
+        });
+        if own != before {
+            cfg.zone_mut(EDGE).own = own;
         }
     }
 

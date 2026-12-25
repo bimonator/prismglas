@@ -4,7 +4,8 @@ use super::*;
 use crate::update::{REPO, VERSION};
 use prismglas_sys::drivers::pct;
 
-const NEWS: [(ui::Icon, &str, &str); 6] = [
+const NEWS: [(ui::Icon, &str, &str); 7] = [
+    (ui::Icon::Bulb, "Die Leiste an den Seiten der Tastatur lässt sich ausschalten oder an die Tasten koppeln (SKILLER SGK25)", "The light at the sides of the keyboard can be switched off or go with the keys (SKILLER SGK25)"),
     (ui::Icon::Bulb, "Male eigene Bilder auf die Tastatur, Taste für Taste (SKILLER SGK25)", "Paint your own pictures on the keyboard, key by key (SKILLER SGK25)"),
     (ui::Icon::Chip, "Sieh über Tage, welche Programme Leistung fressen", "See over days which programs use the power"),
     (ui::Icon::Download, "Neue Treiber melden sich oben in der Leiste", "New drivers show up in the bar at the top"),

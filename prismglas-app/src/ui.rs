@@ -892,7 +892,9 @@ pub fn icon_at(p: &Painter, min: egui::Pos2, k: f32, i: Icon, c: Color32) {
 /// Thin horizontal bar, `v` 0..=1; `bad` = needs attention.
 pub fn bar(ui: &mut Ui, v: f32, bad: bool) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-    let v = ui.ctx().animate_value_with_time(resp.id, v.clamp(0.0, 1.0), 0.3);
+    // Every step is a picture of the whole window: glide only for what one can see, and only while somebody looks.
+    let secs = if ui.input(|i| i.focused) { 0.3 } else { 0.0 };
+    let v = ui.ctx().animate_value_with_time(resp.id, (v.clamp(0.0, 1.0) * 100.0).round() / 100.0, secs);
     ui.painter().rect_filled(r, 2, w(28));
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * v, r.height())), 2, if bad { err() } else { ACCENT });
 }
