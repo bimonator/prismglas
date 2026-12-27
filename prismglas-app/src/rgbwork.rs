@@ -1,6 +1,6 @@
 //! Worker thread for all `prismglas_rgb` calls (they block): the UI only sends commands and polls results.
 
-use crate::config::{DeviceCfg, Kind};
+use crate::config::{device_keys, DeviceCfg, Kind};
 use prismglas_rgb::{keyboard, Device, Rgb, RgbError, RgbManager, ZoneEffect, ZoneInfo};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -46,6 +46,17 @@ pub fn apply_state(mgr: &RgbManager, device: u32, cfg: &DeviceCfg) -> Result<(),
     mgr.apply_zones(device, cfg.light.effect(), cfg.light.brightness, &cfg.sizes_for(&zones), &own)
 }
 
+/// Number and key of every device, as the server lists them now.
+fn numbers(d: &[Device]) -> Vec<(u32, String)> {
+    d.iter().map(|d| d.index).zip(device_keys(d)).collect()
+}
+
+/// Another server may list the devices in another order: the new number of the one that was `i`. None = gone.
+fn moved(old: &[(u32, String)], new: &[(u32, String)], i: u32) -> Option<u32> {
+    let key = &old.iter().find(|o| o.0 == i)?.1;
+    new.iter().find(|n| n.1 == *key).map(|n| n.0)
+}
+
 pub fn sort_devices(mut d: Vec<Device>) -> Vec<Device> {
     d.sort_by_key(|d| (!d.kind.eq_ignore_ascii_case("motherboard"), d.index));
     d
@@ -66,10 +77,12 @@ impl Worker {
                 send(Msg::Zones(zones));
                 send(Msg::Ready(d));
             };
-            let mut mgr = match RgbManager::start(&dir).and_then(|m| m.devices().map(|d| (m, d))) {
+            let start = || RgbManager::start(&dir).and_then(|m| m.devices().map(|d| (m, d)));
+            let (mut mgr, mut known) = match start() {
                 Ok((m, d)) => {
+                    let known = numbers(&d);
                     tell(&m, d);
-                    m
+                    (m, known)
                 }
                 Err(e) => return send(Msg::Failed(e.to_string())),
             };
@@ -83,7 +96,7 @@ impl Worker {
                         Err(RecvTimeoutError::Timeout) => {
                             if let Some(now) = mgr.ids().ok().filter(|now| *now != ids) {
                                 if let Ok(d) = mgr.devices() {
-                                    ids = now;
+                                    (ids, known) = (now, numbers(&d));
                                     tell(&mgr, d);
                                 }
                             }
@@ -92,10 +105,10 @@ impl Worker {
                     }
                 }
                 queue.extend(cmd_rx.try_iter());
-                let cmd = queue.remove(0);
+                let mut cmd = queue.remove(0);
                 // Slider drags queue many commands: only the newest one per device matters.
                 let newer = |d: u32| queue.iter().any(|c| matches!(c, Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if *device == d));
-                let run = |mgr: &RgbManager| match &cmd {
+                let run = |mgr: &RgbManager, cmd: &Cmd| match cmd {
                     Cmd::Apply { device, cfg } => apply_state(mgr, *device, cfg),
                     Cmd::Identify { device, zone } => mgr.identify(*device, *zone),
                     Cmd::Quit => Ok(()),
@@ -105,12 +118,23 @@ impl Worker {
                     Cmd::Apply { device, .. } | Cmd::Identify { device, .. } if newer(*device) => continue,
                     _ => {}
                 }
-                let mut r = run(&mgr);
+                let mut r = run(&mgr, &cmd);
                 // The server may have been that of the automatic lights, which ended it: once more with an own one.
-                if r.is_err() {
-                    if let Ok(m) = RgbManager::start(&dir) {
+                if r.is_err() && mgr.ids().is_err() {
+                    if let Ok((m, d)) = start() {
                         mgr = m;
-                        r = run(&mgr);
+                        ids = mgr.ids().unwrap_or_default();
+                        let new = numbers(&d);
+                        let here = |c: &mut Cmd| match c {
+                            Cmd::Apply { device, .. } | Cmd::Identify { device, .. } => moved(&known, &new, *device).map(|i| *device = i).is_some(),
+                            Cmd::Quit => true,
+                        };
+                        queue.retain_mut(here);
+                        if here(&mut cmd) {
+                            r = run(&mgr, &cmd);
+                        }
+                        known = new;
+                        tell(&mgr, d);
                     }
                 }
                 send(Msg::Applied(r.err().map(|e| e.to_string())));
@@ -134,3 +158,15 @@ impl Drop for Worker {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_stays_with_its_device_after_a_restart() {
+        let v = |l: &[&str]| l.iter().zip(0..).map(|(k, i)| (i, k.to_string())).collect::<Vec<_>>();
+        let (old, new) = (v(&["Board", "Mouse", "Mat"]), v(&["Board", "Mat", "Mouse"]));
+        assert_eq!((moved(&old, &new, 0), moved(&old, &new, 1), moved(&old, &new, 2)), (Some(0), Some(2), Some(1)));
+        assert_eq!(moved(&old, &new[..2], 1), None, "not on another device instead");
+    }
+}

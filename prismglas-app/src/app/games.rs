@@ -164,8 +164,7 @@ impl App {
                     d.light = Light { kind: Kind::Static, color, ..d.light };
                 }
             }
-            self.rgb_dirty.extend(self.devices.iter().map(|d| d.index));
-            self.rgb_d.poke();
+            self.all_lights();
         }
         if !self.demo {
             pages::open_url(&format!("steam://rungameid/{id}"));

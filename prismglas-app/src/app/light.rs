@@ -314,6 +314,12 @@ impl App {
         self.devices.iter().position(|d| d.index == self.sel_dev).and_then(|i| self.keys.get(i).cloned()).unwrap_or_default()
     }
 
+    /// Send every look there is. Devices that were never set stay as they are.
+    pub(super) fn all_lights(&mut self) {
+        self.rgb_dirty.extend(self.devices.iter().zip(&self.keys).filter(|(_, k)| self.rgb.device(k).is_some()).map(|(d, _)| d.index));
+        self.rgb_d.poke();
+    }
+
     /// Show the saved look again (also ends the blinking).
     pub(super) fn send_lights(&mut self) {
         self.blink = None;
@@ -416,7 +422,8 @@ impl App {
         }
         ui.add_space(4.0);
         let mut light = self.sel_zone.as_ref().map_or(cfg.light, |z| cfg.light_of(z));
-        if self.effect_cards(ui, &mut light) {
+        let touched = self.effect_cards(ui, &mut light);
+        if touched {
             match &self.sel_zone {
                 Some(z) => cfg.zone_mut(z).own = Some(light),
                 None => {
@@ -435,7 +442,8 @@ impl App {
         }
         ui.add_space(4.0);
         card(ui, |ui| self.off_row(ui));
-        if cfg != before {
+        // Also without a change: a device that was never set shows the default here, a click has to turn it on.
+        if touched || cfg != before {
             *self.rgb.device_mut(&key) = cfg;
             self.rgb_dirty.insert(dev); // a click in the case may have picked another one
             self.rgb_d.poke();
@@ -536,7 +544,7 @@ impl App {
                     p.rect_stroke(r, 12, Stroke::new(1.0, ui::w(20)), StrokeKind::Inside);
                     device_picture(p, Rect::from_min_max(r.min + vec2(8.0, 12.0), r.max - vec2(8.0, 36.0)), "keyboard", false, None, &[], ui::w(60));
                     label(p, r, tr(l, "Tastatur: nur per FN-Taste", "Keyboard: FN key only"), ui::text3());
-                    resp.on_hover_text(tr(l, "Prismglas findet keine Tastatur, die sich vom PC aus färben lässt.\nLeuchtet deine trotzdem, stellst du sie mit ihrer FN-Taste ein, die Kürzel stehen in ihrer Anleitung.", "Prismglas finds no keyboard that can be colored from the PC.\nIf yours lights up anyway, set it with its FN key, the shortcuts are in its manual."));
+                    resp.on_hover_text(tr(l, "Prismglas findet keine Tastatur, die sich vom PC aus färben lässt.\nLeuchtet deine trotzdem, stellst du sie mit ihrer FN-Taste ein, die Kürzel stehen in ihrer Anleitung.\nGeht danach die Windows-Taste nicht mehr: Bei vielen Tastaturen schaltet FN + Windows sie aus und wieder ein.", "Prismglas finds no keyboard that can be colored from the PC.\nIf yours lights up anyway, set it with its FN key, the shortcuts are in its manual.\nIf the Windows key stops working afterwards: on many keyboards FN + Windows turns it off and on again."));
                 }
             });
         });
@@ -717,10 +725,10 @@ impl App {
         }
     }
 
-    /// Effect, color, brightness, speed of what is selected. True on a change.
+    /// Effect, color, brightness, speed of what is selected. True on a change or a click on an effect.
     fn effect_cards(&mut self, ui: &mut Ui, s: &mut Light) -> bool {
         let l = self.lang;
-        let before = *s;
+        let (before, mut hit) = (*s, false);
         let played = self.devices.iter().any(|d| d.index == self.sel_dev && d.played);
         card(ui, |ui| {
             ui.heading(tr(l, "Effekt", "Effect"));
@@ -742,7 +750,7 @@ impl App {
                         Kind::Picture => ("Eigenes Bild", "Own picture"),
                     };
                     if effect_tile(ui, vec2(w, 88.0), k, s.color, tr(l, de, en), s.kind == k).clicked() {
-                        s.kind = k;
+                        (s.kind, hit) = (k, true);
                     }
                 }
             });
@@ -785,7 +793,7 @@ impl App {
                 ui.colored_label(ui::err(), e);
             }
         });
-        *s != before
+        hit || *s != before
     }
 }
 

@@ -1,4 +1,5 @@
-//! Live test: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo
+//! Live test: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | cycle | demo
+//! Device: env RGB_DEV (number from `list`), default 0.
 //! OpenRGB dir: env OPENRGB_DIR or the repo's third_party copy.
 use prismglas_rgb::{Effect, Rgb, RgbManager, ZoneEffect};
 use std::{path::PathBuf, time::Duration};
@@ -96,9 +97,10 @@ fn main() {
             }
         }
         Some("static") => run(dev, Effect::Static(rgb(1))),
-        Some("breathing") => run(0, Effect::Breathing { color: rgb(1), speed: 50 }),
-        Some("rainbow") => run(0, Effect::Rainbow { speed: 50 }),
-        Some("off") => run(0, Effect::Off),
+        Some("breathing") => run(dev, Effect::Breathing { color: rgb(1), speed: 50 }),
+        Some("rainbow") => run(dev, Effect::Rainbow { speed: 50 }),
+        Some("cycle") => run(dev, Effect::ColorCycle { speed: 50 }),
+        Some("off") => run(dev, Effect::Off),
         Some("demo") => {
             for e in [
                 Effect::Static(Rgb(255, 0, 0)),
@@ -110,11 +112,11 @@ fn main() {
                 Effect::Off,
                 Effect::Static(Rgb(255, 255, 255)),
             ] {
-                run(0, e);
+                run(dev, e);
                 std::thread::sleep(Duration::from_millis(1500));
             }
         }
-        _ => eprintln!("usage: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | demo"),
+        _ => eprintln!("usage: rgbtest list | zones | zonemodes | identify Z | two | live N1 N2 | static R G B | rainbow | off | breathing R G B | cycle | demo"),
     }
     mgr.stop();
 }

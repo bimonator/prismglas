@@ -84,8 +84,8 @@ impl std::error::Error for RgbError {}
 const KEYBOARD: u32 = 1000;
 const ADDR: &str = "127.0.0.1:6742";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
-/// No new device for this long = the list is complete, but for wireless stragglers.
-const SETTLED: Duration = Duration::from_millis(1000);
+/// No new device for this long = the list is complete, but for sleeping wireless ones. A wireless mouse comes 1.3 s after the board.
+const SETTLED: Duration = Duration::from_millis(2000);
 
 fn err(e: impl std::fmt::Display) -> RgbError {
     RgbError(e.to_string())
@@ -254,29 +254,36 @@ fn resize(c: &mut Client, id: u32, ctrl: Controller, sizes: &[(String, u32)]) ->
 /// Resize zones, then show `base` on the device and `own` (zone index, effect, brightness) on single zones.
 fn run(c: &mut Client, id: u32, ctrl: Controller, base @ (be, bb): (Effect, u8), sizes: &[(String, u32)], own: &[(usize, Effect, u8)], identify: bool) -> Result<(), RgbError> {
     let ctrl = resize(c, id, ctrl, sizes)?;
-    if has_zone_modes(&ctrl) {
+    let shown = if has_zone_modes(&ctrl) {
         // A device-wide update does not clear zone modes: send every zone without own effect back to the device (-1).
         for (i, z) in ctrl.zones.iter().enumerate() {
             if z.active_mode != -1 && !own.iter().any(|o| o.0 == i) {
                 c.send(id, PKT_UPDATE_ZONE_MODE, &update_zone_mode_payload(i as u32, -1, None, c.proto))?;
             }
         }
-        c.set_mode(id, &plan::plan(&ctrl.modes, ctrl.colors.len(), be, bb).map_err(err)?)?;
+        let p = plan::plan(&ctrl.modes, ctrl.colors.len(), be, bb).map_err(err)?;
+        c.set_mode(id, &p)?;
         for &(i, e, b) in own {
             let z = &ctrl.zones[i];
             if !z.modes.is_empty() {
                 c.set_zone_mode(id, i as u32, &plan::plan_by(&z.modes, z.leds_count as usize, e, b, identify.then_some(FLASH)).map_err(err)?)?;
             }
         }
+        p
     } else {
-        match Some(&own).filter(|o| !o.is_empty()).and_then(|o| plan::flat_plan(&ctrl, base, o)) {
-            Some(p) => c.set_mode(id, &p)?,
+        let p = match Some(&own).filter(|o| !o.is_empty()).and_then(|o| plan::flat_plan(&ctrl, base, o)) {
+            Some(p) => p,
             None if identify => return Err(err("device cannot light single zones")),
-            None => c.set_mode(id, &plan::plan(&ctrl.modes, ctrl.colors.len(), be, bb).map_err(err)?)?,
-        }
+            None => plan::plan(&ctrl.modes, ctrl.colors.len(), be, bb).map_err(err)?,
+        };
+        c.set_mode(id, &p)?;
+        p
+    };
+    // Round-trip so the server has processed everything before we disconnect. It does not say so when it drops a mode.
+    if c.controller(id)?.active_mode != shown.mode_index {
+        return Err(err(format!("{} did not take the effect \"{}\"", ctrl.name, shown.mode.name)));
     }
-    // Round-trip so the server has processed everything before we disconnect.
-    c.controller(id).map(|_| ())
+    Ok(())
 }
 
 fn config_dir() -> PathBuf {

@@ -16,6 +16,12 @@ fn find(modes: &[Mode], names: &[&str]) -> Option<usize> {
     names.iter().find_map(|n| modes.iter().position(|m| m.name.eq_ignore_ascii_case(n)))
 }
 
+/// The server drops a mode without a word if it comes with more colours than `colors_max`, and some drivers (G203 Lightsync)
+/// never set that: their coloured modes cannot be used at all. `colored` = we send a colour, else the mode goes back as it came.
+fn accepted(m: &Mode, colored: bool) -> bool {
+    m.flags & FLAG_MODE_COLOR == 0 || m.colors_max as usize >= if colored { 1 } else { m.colors.len() }
+}
+
 /// 0..=100 percent onto [min, max] (max < min is fine: inverted ranges).
 fn lerp(min: u32, max: u32, pct: u8) -> u32 {
     let (a, b) = (min as i64, max as i64);
@@ -65,16 +71,25 @@ pub fn plan_by(modes: &[Mode], n_leds: usize, effect: Effect, brightness: u8, na
         Effect::Rainbow { speed } => (&["Rainbow", "Rainbow Wave", "Spectrum Cycle", "Color Cycle"], None, speed),
     };
     let names = names.unwrap_or(default_names);
+    // Short names of the same effects (Logitech). Only without a colour of their own: elsewhere "Wave" is one in a single colour.
+    let short: &[&str] = match effect {
+        Effect::ColorCycle { .. } => &["Cycle"],
+        Effect::Rainbow { .. } => &["Wave", "Color Wave", "Cycle"],
+        _ => &[],
+    };
+    let native = find(modes, names).filter(|&i| accepted(&modes[i], color.is_some())).or_else(|| find(modes, short).filter(|&i| modes[i].flags & FLAG_MODE_COLOR == 0));
     // Missing native mode: fall back to a static color, not an error.
-    let (idx, color) = match find(modes, names) {
+    let (idx, color) = match native {
         Some(i) => (i, color),
         None => {
             let fallback = match effect {
                 Effect::ColorCycle { .. } | Effect::Rainbow { .. } => Rgb(255, 255, 255),
                 _ => color.unwrap_or(Rgb(0, 0, 0)),
             };
-            let i = find(modes, STATIC)
-                .or_else(|| modes.iter().position(|m| m.flags & (FLAG_PER_LED | FLAG_MODE_COLOR) != 0))
+            let i = STATIC
+                .iter()
+                .find_map(|n| find(modes, &[n]).filter(|&i| accepted(&modes[i], true)))
+                .or_else(|| modes.iter().position(|m| m.flags & (FLAG_PER_LED | FLAG_MODE_COLOR) != 0 && accepted(m, true)))
                 .ok_or("device has no usable mode")?;
             (i, Some(fallback))
         }
@@ -200,6 +215,37 @@ mod tests {
         let p = plan_c(&ctrl(), Effect::Breathing { color: Rgb(200, 100, 0), speed: 255 }, 50).unwrap();
         assert_eq!(p.mode.speed, 4);
         assert_eq!(p.mode.colors, vec![[100, 50, 0]]);
+    }
+
+    /// Modes as OpenRGB 1.1 reports them for this mouse: `colors_max` is 0 although "Static" and "Breathing" have a colour.
+    #[test]
+    fn g203_lightsync() {
+        let animated = FLAG_SPEED | FLAG_BRIGHTNESS;
+        let m = |name, flags| Mode { speed_min: 20000, speed_max: 1000, brightness_max: 20, colors_min: 0, colors_max: 0, colors: vec![[0; 3]; usize::from(flags & FLAG_MODE_COLOR != 0)], ..mode(name, flags) };
+        let c = Controller {
+            modes: vec![
+                m("Direct", FLAG_PER_LED), m("Off", 0), m("Static", FLAG_MODE_COLOR), m("Cycle", animated),
+                m("Breathing", animated | FLAG_MODE_COLOR), m("Wave", animated), m("Colormixing", animated),
+            ],
+            colors: vec![[0; 3]; 3],
+            ..Controller::default()
+        };
+        let red = Rgb(200, 0, 0);
+        for e in [Effect::Static(red), Effect::Breathing { color: red, speed: 50 }] {
+            let p = plan_c(&c, e, 50).unwrap();
+            assert_eq!((p.mode.name.as_str(), p.mode.color_mode, p.leds), ("Direct", COLOR_MODE_PER_LED, Some(vec![[100, 0, 0]; 3])), "the server would ignore the native one");
+        }
+        let (a, b) = (plan_c(&c, Effect::ColorCycle { speed: 0 }, 50).unwrap(), plan_c(&c, Effect::Rainbow { speed: 100 }, 100).unwrap());
+        assert_eq!((a.mode.name.as_str(), a.mode.speed, a.mode.brightness), ("Cycle", 20000, 10));
+        assert_eq!((b.mode.name.as_str(), b.mode.speed, b.mode.brightness), ("Wave", 1000, 20));
+        assert_eq!(plan_c(&c, Effect::Off, 100).unwrap().mode.name, "Off");
+    }
+
+    #[test]
+    fn a_wave_in_one_colour_is_no_rainbow() {
+        let mut c = ctrl();
+        c.modes.push(mode("Wave", FLAG_MODE_COLOR | FLAG_SPEED));
+        assert_eq!(plan_c(&c, Effect::Rainbow { speed: 10 }, 100).unwrap().mode.name, "Static");
     }
 
     #[test]

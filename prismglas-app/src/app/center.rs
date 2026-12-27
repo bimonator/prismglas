@@ -425,8 +425,7 @@ impl App {
         // Lights that were never set stay as they are.
         if let Some(lights) = config::load_rgb(&d.join("lights.txt")).filter(|s| !s.devices.is_empty()) {
             self.rgb = lights;
-            self.rgb_dirty.extend(self.devices.iter().map(|d| d.index));
-            self.rgb_d.poke();
+            self.all_lights();
         }
         if self.fan_snap.as_ref().is_some_and(|s| s.status == fans::BackendStatus::Running) {
             if let Ok(t) = std::fs::read_to_string(d.join("fans.json")) {

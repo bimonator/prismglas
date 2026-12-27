@@ -274,6 +274,13 @@ speed 0..4. Write: SET feature 6 `06 03 C6 00 00 00 00 00` + the 254 bytes + zer
 shared with its own storing after FN keys) makes it load factory settings, so a failed write is repeated with the whole page. After pictures it is deaf for up to a
 second (error 31). A write drops the picture of the keys, so the side light goes first.
 
+**Modes the server drops** (0.9.1): OpenRGB 1.1 checks every mode it is sent (`SetModeValuesFromMode`) and ignores it without an answer if it has more colours than
+`colors_max`. 13 of its drivers, the Logitech G203 Lightsync among them, never set that, so their "Static" and "Breathing" cannot be used: `plan::accepted` leaves them out and
+the colour goes LED by LED through "Direct" (breathing is a still colour there). `run` reads the active mode back and reports a dropped one. Not tried on a real G203 yet.
+A wireless mouse (PRO 2 LIGHTSPEED) reports 1.3 s after the board, hence `SETTLED` = 2 s.
+Open: Radeon RX 7600 XT with subsystem 1458:242A (OpenRGB only knows 1458:2418, also in its newest source on 2026-12-27), and the keyboard 258A:0049 that calls itself
+"Gaming Keyboard" (model unknown, nothing is sent to it).
+
 ## Automatic colour (`prismglas-app/src/follow.rs`)
 `lights_follow=off|game|screen` in app.txt. `--apply` (at login) stays as a background process if it is on, the window starts `--follow`; a mutex keeps it single, it
 ends itself when the switch is off. Game: Steam's `RunningAppID` and the main colour of the cover, set once, then the server ends. Other shops and "screen": GDI copy
